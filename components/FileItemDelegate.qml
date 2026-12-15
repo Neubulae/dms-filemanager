@@ -56,9 +56,11 @@ Item {
             delegate.isStack, delegate.dmsFileManager._iconThemeKey)
         : ""
 
-    // Colors matching Theme.primary / Theme.surfaceText (hardcoded since Theme not available)
-    readonly property color _primary:     Qt.rgba(0.39, 0.59, 1.0, 1.0)
-    readonly property color _surfaceText: Qt.rgba(1, 1, 1, 1)
+    // Colors matching Theme.primary / Theme.surfaceText (bound by parent; defaults keep standalone compatibility)
+    property color primaryColor:     Qt.rgba(0.39, 0.59, 1.0, 1.0)
+    property color surfaceTextColor: Qt.rgba(1, 1, 1, 1)
+    readonly property color _primary:     primaryColor
+    readonly property color _surfaceText: surfaceTextColor
     // Color of this item's name label: the "File Name Color" configured in the plugin
     // settings, falling back to the default text color when unset.
     readonly property color _nameColor: {

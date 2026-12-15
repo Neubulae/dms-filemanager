@@ -8,6 +8,7 @@ import Quickshell.Wayland
 import Quickshell.Widgets
 import Quickshell.Io
 import qs.Common
+import qs.Common as DmsCommon
 import qs.Widgets
 import qs.Services
 import qs.Modules.Plugins
@@ -80,9 +81,21 @@ DesktopPluginComponent {
     // Settings config
     readonly property real backgroundOpacity: (pluginData.backgroundOpacity ?? 0) / 100
     readonly property real borderOpacity: (pluginData.borderOpacity ?? 39) / 100
-    readonly property real folderDropdownOpacity: (pluginData.folderDropdownOpacity ?? 17) / 100
-    property string popupColor: pluginData.popupColor ?? "#3E2A4D"
+    readonly property real folderDropdownOpacity: pluginData.folderDropdownOpacity !== undefined ? (pluginData.folderDropdownOpacity / 100) : Theme.popupTransparency
+    property string popupColor: pluginData.popupColor ?? ""
     property string sidebarColor: pluginData.sidebarColor ?? ""
+    readonly property color _dmsMenuSurface: root.popupColor !== ""
+        ? Theme.withAlpha(root.popupColor, Theme.popupTransparency)
+        : Theme.readableSurface
+    readonly property color _dmsMenuBorder: (typeof BlurService !== "undefined" && BlurService.standaloneBorderColor !== undefined)
+        ? BlurService.standaloneBorderColor
+        : Theme.outlineMedium
+    readonly property int _dmsMenuBorderWidth: (typeof BlurService !== "undefined" && BlurService.standaloneBorderWidth !== undefined)
+        ? BlurService.standaloneBorderWidth
+        : 1
+    readonly property color _dmsSidebarSurface: root.sidebarColor !== ""
+        ? Qt.alpha(root.sidebarColor, root.folderDropdownOpacity)
+        : Theme.withAlpha(Theme.readableSurface, root.folderDropdownOpacity)
     property bool showHidden: pluginData.showHidden ?? false
     property int cellSize: pluginData.cellSize ?? 78
     readonly property double sizeScale: cellSize / 84.0
@@ -941,8 +954,8 @@ DesktopPluginComponent {
         quickMenu.currentName = fileName;
         quickMenu.currentIsDir = fileIsDir;
         quickMenu.parent = root;
-        quickMenu.x = Math.max(0, Math.min(root.width - quickMenu.width, x));
-        quickMenu.y = Math.max(0, Math.min(root.height - quickMenu.height, y));
+        quickMenu.x = Math.max(Theme.spacingS, Math.min(root.width - quickMenu.width - Theme.spacingS, x));
+        quickMenu.y = Math.max(Theme.spacingS, Math.min(root.height - quickMenu.height - Theme.spacingS, y));
         quickMenu.open();
     }
 
@@ -953,8 +966,8 @@ DesktopPluginComponent {
         trashActionPopup.currentPath = filePath;
         trashActionPopup.currentName = fileName;
         trashActionPopup.parent = root;
-        trashActionPopup.x = Math.max(0, Math.min(root.width - trashActionPopup.width, x));
-        trashActionPopup.y = Math.max(0, Math.min(root.height - trashActionPopup.height, y));
+        trashActionPopup.x = Math.max(Theme.spacingS, Math.min(root.width - trashActionPopup.width - Theme.spacingS, x));
+        trashActionPopup.y = Math.max(Theme.spacingS, Math.min(root.height - trashActionPopup.height - Theme.spacingS, y));
         trashActionPopup.open();
     }
 
@@ -1383,7 +1396,7 @@ DesktopPluginComponent {
         interval: 5000 // 5 seconds of inactivity
         repeat: false
         onTriggered: {
-            if (!renameDialog.opened && !quickMenu.opened && root.renamingFilePath === "") {
+            if (!renameDialog.opened && !quickMenu.opened && !trashActionPopup.opened && !marqueeArea.banding && root.renamingFilePath === "") {
                 clearSelection();
             } else {
                 selectionClearTimer.restart();
@@ -2377,12 +2390,13 @@ DesktopPluginComponent {
     // Calculate target index for drop at given Y in Column coords
     function _dragTargetIdx(yInColumn) {
         var model = root.folderDropdownModel;
-        var cumY = 24 + 2; // pin toggle height + Column.spacing
+        var gap = Theme.groupedListGap;
+        var cumY = 28 + gap; // sidebar header height + Column.spacing
         for (var i = 0; i < model.length; i++) {
-            var h = model[i].value === "separator" ? 10 : 28;
+            var h = model[i].value === "separator" ? 10 : 32;
             var center = cumY + h / 2;
             if (yInColumn < center) return i;
-            cumY += h + 2;
+            cumY += h + gap;
         }
         return model.length;
     }
@@ -2390,9 +2404,10 @@ DesktopPluginComponent {
     // Get Y position (in folderDropdownContent coords) for drop indicator at given item index
     function _dropIndicatorY(itemIdx) {
         var model = root.folderDropdownModel;
-        var cumY = 24 + 2; // pin toggle height + spacing
+        var gap = Theme.groupedListGap;
+        var cumY = 28 + gap; // sidebar header height + spacing
         for (var i = 0; i < itemIdx; i++) {
-            cumY += (model[i].value === "separator" ? 10 : 28) + 2;
+            cumY += (model[i].value === "separator" ? 10 : 32) + gap;
         }
         var pt = folderDropdownColumn.mapToItem(folderDropdownContent, 0, cumY);
         return pt.y;
@@ -4278,6 +4293,8 @@ DesktopPluginComponent {
                         width: fileGrid.cellWidth
                         height: fileGrid.cellHeight
                         dmsFileManager: root
+                        primaryColor: Theme.primary
+                        surfaceTextColor: Theme.surfaceText
                         viewMode: root.viewMode === "grid_vertical" ? "grid_vertical" : "grid"
                         layoutMode: false
                         thumbnailSize: 20
@@ -4315,6 +4332,8 @@ DesktopPluginComponent {
                         width: fileList.width
                         height: Math.round(36 * root.sizeScale)
                         dmsFileManager: root
+                        primaryColor: Theme.primary
+                        surfaceTextColor: Theme.surfaceText
                         viewMode: "list"
                         layoutMode: true
                         thumbnailSize: Math.round(20 * root.sizeScale)
@@ -4351,6 +4370,8 @@ DesktopPluginComponent {
                         width: fileCompact.cellWidth
                         height: Math.round(30 * root.sizeScale)
                         dmsFileManager: root
+                        primaryColor: Theme.primary
+                        surfaceTextColor: Theme.surfaceText
                         viewMode: "compact"
                         layoutMode: true
                         thumbnailSize: Math.round(16 * root.sizeScale)
@@ -4360,6 +4381,225 @@ DesktopPluginComponent {
                         bgMargin: Theme.spacingXS
                         bgRadius: Theme.cornerRadius - 2
                     }
+                }
+
+                // Icon-mode rubber-band drag multi-selection ("grid" and "grid_vertical").
+                // Intercepts empty-space left presses while letting item clicks and
+                // external drag-out pass straight through to FileItemDelegate.
+                MouseArea {
+                    id: marqueeArea
+                    anchors.fill: parent
+                    z: 10
+                    hoverEnabled: false
+                    acceptedButtons: Qt.LeftButton
+                    preventStealing: true
+                    enabled: fileGrid.visible && !root.folderPathEditMode && root.renamingFilePath === ""
+
+                    property bool banding: false
+                    property bool pastThreshold: false
+                    property real originContentX: 0
+                    property real originContentY: 0
+                    property real currentContentX: 0
+                    property real currentContentY: 0
+                    property real pointerViewX: 0
+                    property real pointerViewY: 0
+                    property var keptSelection: []
+
+                    onEnabledChanged: {
+                        if (!enabled) {
+                            banding = false;
+                            pastThreshold = false;
+                        }
+                    }
+
+                    function updateMarquee() {
+                        var vx = Math.max(0, Math.min(filesContainer.width, pointerViewX));
+                        var vy = Math.max(0, Math.min(filesContainer.height, pointerViewY));
+                        var pt = marqueeArea.mapToItem(fileGrid.contentItem, vx, vy);
+                        currentContentX = pt.x;
+                        currentContentY = pt.y;
+                        if (!pastThreshold && (Math.abs(currentContentX - originContentX) > 6 || Math.abs(currentContentY - originContentY) > 6))
+                            pastThreshold = true;
+                        if (!pastThreshold)
+                            return;
+
+                        var rx1 = Math.min(originContentX, currentContentX);
+                        var ry1 = Math.min(originContentY, currentContentY);
+                        var rx2 = Math.max(originContentX, currentContentX);
+                        var ry2 = Math.max(originContentY, currentContentY);
+
+                        var arr = keptSelection.slice();
+                        var set = {};
+                        for (var ki = 0; ki < arr.length; ki++)
+                            set[arr[ki]] = true;
+
+                        if (filteredModel.count > 0 && fileGrid.cellWidth > 0 && fileGrid.cellHeight > 0) {
+                            var pad = Theme.spacingXS;
+                            if (fileGrid.isColumnFlow) {
+                                var rows = Math.max(1, Math.floor(fileGrid.height / fileGrid.cellHeight));
+                                var totalCols = Math.ceil(filteredModel.count / rows);
+                                var c0 = Math.max(0, Math.floor(rx1 / fileGrid.cellWidth));
+                                var c1 = Math.min(totalCols - 1, Math.floor(rx2 / fileGrid.cellWidth));
+                                var r0 = Math.max(0, Math.floor(ry1 / fileGrid.cellHeight));
+                                var r1 = Math.min(rows - 1, Math.floor(ry2 / fileGrid.cellHeight));
+                                for (var c = c0; c <= c1; c++) {
+                                    for (var r = r0; r <= r1; r++) {
+                                        var idx = c * rows + r;
+                                        if (idx < 0 || idx >= filteredModel.count) continue;
+                                        var cx1 = c * fileGrid.cellWidth + pad;
+                                        var cy1 = r * fileGrid.cellHeight + pad;
+                                        var cx2 = (c + 1) * fileGrid.cellWidth - pad;
+                                        var cy2 = (r + 1) * fileGrid.cellHeight - pad;
+                                        if (cx2 < rx1 || cx1 > rx2 || cy2 < ry1 || cy1 > ry2) continue;
+                                        var fp = filteredModel.get(idx).filePath;
+                                        if (fp && !fp.startsWith("stack://") && !set[fp]) {
+                                            set[fp] = true;
+                                            arr.push(fp);
+                                        }
+                                    }
+                                }
+                            } else {
+                                var cols = Math.max(1, Math.floor(fileGrid.width / fileGrid.cellWidth));
+                                var totalRows = Math.ceil(filteredModel.count / cols);
+                                var rr0 = Math.max(0, Math.floor(ry1 / fileGrid.cellHeight));
+                                var rr1 = Math.min(totalRows - 1, Math.floor(ry2 / fileGrid.cellHeight));
+                                var cc0 = Math.max(0, Math.floor(rx1 / fileGrid.cellWidth));
+                                var cc1 = Math.min(cols - 1, Math.floor(rx2 / fileGrid.cellWidth));
+                                for (var rr = rr0; rr <= rr1; rr++) {
+                                    for (var cc = cc0; cc <= cc1; cc++) {
+                                        var rIdx = rr * cols + cc;
+                                        if (rIdx < 0 || rIdx >= filteredModel.count) continue;
+                                        var rcx1 = cc * fileGrid.cellWidth + pad;
+                                        var rcy1 = rr * fileGrid.cellHeight + pad;
+                                        var rcx2 = (cc + 1) * fileGrid.cellWidth - pad;
+                                        var rcy2 = (rr + 1) * fileGrid.cellHeight - pad;
+                                        if (rcx2 < rx1 || rcx1 > rx2 || rcy2 < ry1 || rcy1 > ry2) continue;
+                                        var rfp = filteredModel.get(rIdx).filePath;
+                                        if (rfp && !rfp.startsWith("stack://") && !set[rfp]) {
+                                            set[rfp] = true;
+                                            arr.push(rfp);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        root.selectedPathsSet = set;
+                        root.selectedFilePaths = arr;
+                        root.lastSelectedFilePath = arr.length > 0 ? arr[arr.length - 1] : "";
+                    }
+
+                    onPressed: mouse => {
+                        var pt = marqueeArea.mapToItem(fileGrid.contentItem, mouse.x, mouse.y);
+                        var idx = fileGrid.indexAt(pt.x, pt.y);
+                        if (idx >= 0) {
+                            var item = fileGrid.itemAtIndex(idx);
+                            if (item) {
+                                var local = fileGrid.contentItem.mapToItem(item, pt.x, pt.y);
+                                var pad = Theme.spacingXS;
+                                if (local.x >= pad && local.x <= item.width - pad && local.y >= pad && local.y <= item.height - pad) {
+                                    mouse.accepted = false;
+                                    return;
+                                }
+                            }
+                        }
+                        originContentX = pt.x;
+                        originContentY = pt.y;
+                        currentContentX = pt.x;
+                        currentContentY = pt.y;
+                        pointerViewX = mouse.x;
+                        pointerViewY = mouse.y;
+                        keptSelection = (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) ? root.selectedFilePaths.slice() : [];
+                        pastThreshold = false;
+                        banding = true;
+                        selectionClearTimer.stop();
+                    }
+
+                    onPositionChanged: mouse => {
+                        if (!banding)
+                            return;
+                        pointerViewX = mouse.x;
+                        pointerViewY = mouse.y;
+                        updateMarquee();
+                    }
+
+                    onReleased: mouse => {
+                        var wasDrag = pastThreshold;
+                        var hadKept = keptSelection.length > 0;
+                        banding = false;
+                        pastThreshold = false;
+                        if (!wasDrag) {
+                            if (previewPopup.opened)
+                                previewPopup.close();
+                            else if (root.renamingFilePath !== "")
+                                root.endInlineRename();
+                            if (!hadKept)
+                                root.clearSelection();
+                        } else if (root.selectedFilePaths.length > 0) {
+                            selectionClearTimer.restart();
+                        }
+                    }
+
+                    onCanceled: {
+                        banding = false;
+                        pastThreshold = false;
+                    }
+                }
+
+                Timer {
+                    id: marqueeScrollTimer
+                    interval: 16
+                    repeat: true
+                    running: marqueeArea.banding && marqueeArea.pastThreshold
+                    onTriggered: {
+                        const edge = 36;
+                        let scrolled = false;
+                        if (fileGrid.isColumnFlow && fileGrid.contentWidth > fileGrid.width) {
+                            const maxX = fileGrid.contentWidth - fileGrid.width;
+                            if (marqueeArea.pointerViewX < edge && fileGrid.contentX > 0) {
+                                const speedL = Math.max(6, Math.round(18 * (edge - Math.max(0, marqueeArea.pointerViewX)) / edge));
+                                fileGrid.contentX = Math.max(0, fileGrid.contentX - speedL);
+                                scrolled = true;
+                            } else if (marqueeArea.pointerViewX > filesContainer.width - edge && fileGrid.contentX < maxX) {
+                                const overR = Math.min(edge, marqueeArea.pointerViewX - (filesContainer.width - edge));
+                                const speedR = Math.max(6, Math.round(18 * overR / edge));
+                                fileGrid.contentX = Math.min(maxX, fileGrid.contentX + speedR);
+                                scrolled = true;
+                            }
+                        } else if (!fileGrid.isColumnFlow && fileGrid.contentHeight > fileGrid.height) {
+                            const maxY = fileGrid.contentHeight - fileGrid.height;
+                            if (marqueeArea.pointerViewY < edge && fileGrid.contentY > 0) {
+                                const speedU = Math.max(6, Math.round(18 * (edge - Math.max(0, marqueeArea.pointerViewY)) / edge));
+                                fileGrid.contentY = Math.max(0, fileGrid.contentY - speedU);
+                                scrolled = true;
+                            } else if (marqueeArea.pointerViewY > filesContainer.height - edge && fileGrid.contentY < maxY) {
+                                const overD = Math.min(edge, marqueeArea.pointerViewY - (filesContainer.height - edge));
+                                const speedD = Math.max(6, Math.round(18 * overD / edge));
+                                fileGrid.contentY = Math.min(maxY, fileGrid.contentY + speedD);
+                                scrolled = true;
+                            }
+                        }
+                        if (scrolled)
+                            marqueeArea.updateMarquee();
+                    }
+                }
+
+                Rectangle {
+                    id: rubberBandRect
+                    z: 15
+                    visible: marqueeArea.banding && marqueeArea.pastThreshold
+                    readonly property real _ox: fileGrid.x + marqueeArea.originContentX - fileGrid.contentX
+                    readonly property real _oy: marqueeArea.originContentY - fileGrid.contentY
+                    readonly property real _cx: fileGrid.x + marqueeArea.currentContentX - fileGrid.contentX
+                    readonly property real _cy: marqueeArea.currentContentY - fileGrid.contentY
+                    x: Math.min(_ox, _cx)
+                    y: Math.min(_oy, _cy)
+                    width: Math.abs(_cx - _ox)
+                    height: Math.abs(_cy - _oy)
+                    radius: Theme.cornerRadiusXS
+                    color: Theme.withAlpha(Theme.primary, 0.14)
+                    border.width: 1
+                    border.color: Theme.primary
                 }
 
                 // While path editing: any click in the file area exits edit mode.
@@ -4607,11 +4847,11 @@ DesktopPluginComponent {
         }
     }
 
-    // Quick Action Menu on Middle Click
+    // Quick Action Menu on Middle Click (aligned with DMS DContextMenu)
     Popup {
         id: quickMenu
-        width: 180
-        height: menuColumn.implicitHeight + Theme.spacingS * 2
+        width: 208
+        height: menuColumn.implicitHeight + Theme.spacingXS * 2
         padding: 0
         modal: false
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
@@ -4630,21 +4870,54 @@ DesktopPluginComponent {
 
         onOpened: _checkItem = ""
 
+        enter: Transition {
+            enabled: !Theme.reduceMotion
+            NumberAnimation {
+                property: "opacity"
+                from: 0
+                to: 1
+                duration: Theme.expressiveDurations.expressiveFastEffects
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Theme.expressiveCurves.expressiveFastEffects
+            }
+        }
+
+        exit: Transition {
+            enabled: !Theme.reduceMotion
+            NumberAnimation {
+                property: "opacity"
+                from: 1
+                to: 0
+                duration: Theme.expressiveDurations.expressiveFastEffects
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Theme.expressiveCurves.expressiveFastEffects
+            }
+        }
+
         background: Rectangle {
             color: "transparent"
         }
 
         contentItem: Rectangle {
-            color: root.popupColor !== "" ? root.popupColor : Theme.surfaceContainer
-            radius: Theme.cornerRadius
-            border.color: Theme.withAlpha(Theme.outline, 0.15)
-            border.width: 1
+            color: root._dmsMenuSurface
+            radius: Theme.windowRadius
+            border.color: root._dmsMenuBorder
+            border.width: root._dmsMenuBorderWidth
+
+            DmsCommon.ElevationShadow {
+                anchors.fill: parent
+                z: -1
+                level: Theme.elevationLevel2
+                targetRadius: parent.radius
+                targetColor: "transparent"
+                shadowEnabled: Theme.elevationEnabled
+            }
 
             Column {
                 id: menuColumn
                 anchors.fill: parent
-                anchors.margins: Theme.spacingS
-                spacing: 2
+                anchors.margins: Theme.spacingXS
+                spacing: Theme.groupedListGap
 
                 Repeater {
                     model: [
@@ -4831,30 +5104,32 @@ DesktopPluginComponent {
                         property bool isSeparator: !!modelData.isSeparator
                         property bool itemVisible: modelData.visible !== undefined ? modelData.visible : true
                         visible: itemVisible
-                        height: !itemVisible ? 0 : (isSeparator ? 9 : 28)
-                        radius: isSeparator ? 0 : Theme.cornerRadius - 2
-                        color: isSeparator 
-                            ? "transparent"
-                            : (menuArea.containsMouse 
-                                ? (modelData.dangerous ? Theme.withAlpha(Theme.error, 0.15) : Theme.withAlpha(Theme.primary, 0.15)) 
-                                : "transparent")
+                        height: !itemVisible ? 0 : (isSeparator ? (Theme.spacingXS + 5) : 32)
+                        radius: isSeparator ? 0 : Theme.cornerRadiusM
+                        color: {
+                            if (isSeparator)
+                                return "transparent";
+                            if (modelData.dangerous)
+                                return menuArea.pressed ? Theme.errorSelected : (menuArea.containsMouse ? Theme.errorHover : "transparent");
+                            return menuArea.pressed ? Theme.surfacePressed : (menuArea.containsMouse ? Theme.surfaceHover : "transparent");
+                        }
+                        Behavior on color { ColorAnimation { duration: 100 } }
 
-                        Rectangle {
-                            anchors.centerIn: parent
-                            width: parent.width - Theme.spacingS * 2
-                            height: 1
-                            color: Theme.withAlpha(Theme.outline, 0.15)
+                        DDivider {
                             visible: isSeparator
+                            anchors.centerIn: parent
+                            inset: Theme.spacingS
+                            color: Theme.outlineHeavy
                         }
 
                         Row {
                             visible: !isSeparator
                             anchors.left: parent.left
-                            anchors.leftMargin: Theme.spacingS
+                            anchors.leftMargin: Theme.spacingM
                             anchors.right: parent.right
-                            anchors.rightMargin: Theme.spacingS
+                            anchors.rightMargin: Theme.spacingM + (checkIcon.visible ? 16 + Theme.spacingS : 0)
                             anchors.verticalCenter: parent.verticalCenter
-                            spacing: Theme.spacingS
+                            spacing: Theme.spacingM
 
                             DankIcon {
                                 name: modelData.actionName === "favorite"
@@ -4862,8 +5137,8 @@ DesktopPluginComponent {
                                     : (modelData.actionName === "pin"
                                         ? "push_pin"
                                         : (modelData.icon || ""))
-                                size: 14
-                                color: modelData.dangerous && menuArea.containsMouse ? Theme.error : Theme.surfaceText
+                                size: 16
+                                color: modelData.dangerous ? Theme.error : (menuArea.containsMouse ? Theme.onSurface : Theme.onSurfaceVariant)
                                 anchors.verticalCenter: parent.verticalCenter
                                 visible: !isSeparator && parent.parent.itemVisible
                             }
@@ -4874,21 +5149,26 @@ DesktopPluginComponent {
                                     : (modelData.actionName === "pin"
                                         ? (root.pinnedPaths.indexOf(quickMenu.currentPath) !== -1 ? i18n("Unpin from Top") : i18n("Pin to Top"))
                                         : (modelData.text || ""))
+                                width: parent.width - 16 - Theme.spacingM
                                 font.pixelSize: Theme.fontSizeSmall
-                                color: modelData.dangerous && menuArea.containsMouse ? Theme.error : Theme.surfaceText
+                                font.weight: Theme.fontWeight
+                                color: modelData.dangerous ? Theme.error : Theme.onSurface
                                 anchors.verticalCenter: parent.verticalCenter
                                 elide: Text.ElideRight
                                 visible: !isSeparator && parent.parent.itemVisible
                             }
+                        }
 
-                            // Green check feedback for copy-path actions
-                            DankIcon {
-                                name: "check_circle"
-                                size: 14
-                                color: Theme.success
-                                anchors.verticalCenter: parent.verticalCenter
-                                visible: !isSeparator && quickMenu._checkItem === modelData.key
-                            }
+                        // Green check feedback for copy-path actions
+                        DankIcon {
+                            id: checkIcon
+                            name: "check_circle"
+                            size: 16
+                            color: Theme.success
+                            anchors.right: parent.right
+                            anchors.rightMargin: Theme.spacingM
+                            anchors.verticalCenter: parent.verticalCenter
+                            visible: !isSeparator && quickMenu._checkItem === modelData.key
                         }
 
                         MouseArea {
@@ -4905,11 +5185,11 @@ DesktopPluginComponent {
         }
     }
 
-    // Trash Action Popup — middle-click in trash: Restore / Delete Permanently
+    // Trash Action Popup — middle-click in trash (aligned with DMS DContextMenu)
     Popup {
         id: trashActionPopup
-        width: 190
-        height: menuColumnTrash.implicitHeight + Theme.spacingS * 2
+        width: 204
+        height: menuColumnTrash.implicitHeight + Theme.spacingXS * 2
         padding: 0
         modal: false
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
@@ -4917,21 +5197,54 @@ DesktopPluginComponent {
         property string currentPath: ""
         property string currentName: ""
 
+        enter: Transition {
+            enabled: !Theme.reduceMotion
+            NumberAnimation {
+                property: "opacity"
+                from: 0
+                to: 1
+                duration: Theme.expressiveDurations.expressiveFastEffects
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Theme.expressiveCurves.expressiveFastEffects
+            }
+        }
+
+        exit: Transition {
+            enabled: !Theme.reduceMotion
+            NumberAnimation {
+                property: "opacity"
+                from: 1
+                to: 0
+                duration: Theme.expressiveDurations.expressiveFastEffects
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Theme.expressiveCurves.expressiveFastEffects
+            }
+        }
+
         background: Rectangle {
             color: "transparent"
         }
 
         contentItem: Rectangle {
-            color: root.popupColor !== "" ? root.popupColor : Theme.surfaceContainer
-            radius: Theme.cornerRadius
-            border.color: Theme.withAlpha(Theme.outline, 0.15)
-            border.width: 1
+            color: root._dmsMenuSurface
+            radius: Theme.windowRadius
+            border.color: root._dmsMenuBorder
+            border.width: root._dmsMenuBorderWidth
+
+            DmsCommon.ElevationShadow {
+                anchors.fill: parent
+                z: -1
+                level: Theme.elevationLevel2
+                targetRadius: parent.radius
+                targetColor: "transparent"
+                shadowEnabled: Theme.elevationEnabled
+            }
 
             Column {
                 id: menuColumnTrash
                 anchors.fill: parent
-                anchors.margins: Theme.spacingS
-                spacing: 2
+                anchors.margins: Theme.spacingXS
+                spacing: Theme.groupedListGap
 
                 Repeater {
                     model: [
@@ -4960,30 +5273,35 @@ DesktopPluginComponent {
                         property bool itemVisible: true
                         visible: itemVisible
                         height: 32
-                        radius: Theme.cornerRadius - 2
-                        color: trashMenuArea.containsMouse
-                            ? (modelData.dangerous ? Theme.withAlpha(Theme.error, 0.15) : Theme.withAlpha(Theme.primary, 0.15))
-                            : "transparent"
+                        radius: Theme.cornerRadiusM
+                        color: {
+                            if (modelData.dangerous)
+                                return trashMenuArea.pressed ? Theme.errorSelected : (trashMenuArea.containsMouse ? Theme.errorHover : "transparent");
+                            return trashMenuArea.pressed ? Theme.surfacePressed : (trashMenuArea.containsMouse ? Theme.surfaceHover : "transparent");
+                        }
+                        Behavior on color { ColorAnimation { duration: 100 } }
 
                         Row {
                             anchors.left: parent.left
-                            anchors.leftMargin: Theme.spacingS
+                            anchors.leftMargin: Theme.spacingM
                             anchors.right: parent.right
-                            anchors.rightMargin: Theme.spacingS
+                            anchors.rightMargin: Theme.spacingM
                             anchors.verticalCenter: parent.verticalCenter
-                            spacing: Theme.spacingS
+                            spacing: Theme.spacingM
 
                             DankIcon {
                                 name: modelData.icon || ""
                                 size: 16
-                                color: modelData.dangerous && trashMenuArea.containsMouse ? Theme.error : Theme.surfaceText
+                                color: modelData.dangerous ? Theme.error : (trashMenuArea.containsMouse ? Theme.onSurface : Theme.onSurfaceVariant)
                                 anchors.verticalCenter: parent.verticalCenter
                             }
 
                             StyledText {
                                 text: modelData.text || ""
+                                width: parent.width - 16 - Theme.spacingM
                                 font.pixelSize: Theme.fontSizeSmall
-                                color: modelData.dangerous && trashMenuArea.containsMouse ? Theme.error : Theme.surfaceText
+                                font.weight: Theme.fontWeight
+                                color: modelData.dangerous ? Theme.error : Theme.onSurface
                                 anchors.verticalCenter: parent.verticalCenter
                                 elide: Text.ElideRight
                             }
@@ -5169,18 +5487,50 @@ DesktopPluginComponent {
         visible: root.showSidebar && (sidebarPinned || opened)
         y: 15
 
+        enter: Transition {
+            enabled: !root._sidebarDocked && !Theme.reduceMotion
+            NumberAnimation {
+                property: "opacity"
+                from: 0
+                to: 1
+                duration: Theme.expressiveDurations.expressiveFastEffects
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Theme.expressiveCurves.expressiveFastEffects
+            }
+        }
+
+        exit: Transition {
+            enabled: !root._sidebarDocked && !Theme.reduceMotion
+            NumberAnimation {
+                property: "opacity"
+                from: 1
+                to: 0
+                duration: Theme.expressiveDurations.expressiveFastEffects
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Theme.expressiveCurves.expressiveFastEffects
+            }
+        }
+
         background: Rectangle {
             color: "transparent"
         }
 
         contentItem: Rectangle {
             id: folderDropdownContent
-            // Custom color (empty = theme surface) combined with the SideBar Opacity slider
-            color: root.sidebarColor !== "" ? Qt.alpha(root.sidebarColor, root.folderDropdownOpacity)
-                                            : Theme.withAlpha(Theme.surfaceContainer, root.folderDropdownOpacity)
-            radius: Theme.cornerRadius
-            border.color: Theme.withAlpha(Theme.outline, 0.15)
-            border.width: 1
+            // Aligned with DMS FileBrowserSidebar surface; respects SideBar Color & Opacity
+            color: root._dmsSidebarSurface
+            radius: Theme.windowRadius
+            border.color: root._dmsMenuBorder
+            border.width: root._dmsMenuBorderWidth
+
+            DmsCommon.ElevationShadow {
+                anchors.fill: parent
+                z: -1
+                level: Theme.elevationLevel2
+                targetRadius: parent.radius
+                targetColor: "transparent"
+                shadowEnabled: Theme.elevationEnabled && !root._sidebarDocked
+            }
 
             Flickable {
                     id: folderDropdownFlick
@@ -5253,22 +5603,42 @@ DesktopPluginComponent {
                 id: folderDropdownColumn
                 anchors.fill: parent
                 anchors.margins: Theme.spacingS
-                spacing: 2
+                spacing: Theme.groupedListGap
 
-                // Pin/unpin sidebar toggle
-                Row {
+                // DMS-aligned sidebar section header + pin/unpin toggle
+                Item {
                     width: parent.width
-                    height: 24
-                    anchors.right: parent.right
+                    height: 28
 
                     StyledText {
-                        text: root.sidebarPinned ? "📌" : "📍"
-                        font.pixelSize: Theme.fontSizeSmall
-                        color: Theme.surfaceVariantText
+                        text: i18n("Quick Access")
+                        font.pixelSize: Theme.fontSizeSmall - 1
+                        font.weight: Theme.fontWeightMedium
+                        color: Theme.onSurfaceVariant
+                        anchors.left: parent.left
+                        anchors.leftMargin: Theme.spacingS
                         anchors.verticalCenter: parent.verticalCenter
+                    }
+
+                    Rectangle {
+                        width: 24
+                        height: 24
+                        radius: Theme.cornerRadiusS
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: pinToggleArea.containsMouse ? Theme.surfaceHover : "transparent"
+
+                        DankIcon {
+                            anchors.centerIn: parent
+                            name: root.sidebarPinned ? "keep" : "push_pin"
+                            size: 14
+                            color: root.sidebarPinned ? Theme.primary : Theme.onSurfaceVariant
+                        }
 
                         MouseArea {
+                            id: pinToggleArea
                             anchors.fill: parent
+                            hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onClicked: { root.sidebarPinned = !root.sidebarPinned; }
                         }
@@ -5281,33 +5651,39 @@ DesktopPluginComponent {
                     delegate: Rectangle {
                         id: dropdownEntryRow
                         width: parent.width
-                        height: modelData.value === "separator" ? 10 : 28
-                        radius: Theme.cornerRadius - 2
+                        height: modelData.value === "separator" ? 10 : 32
+                        radius: isSeparator ? 0 : Theme.cornerRadiusM
                         color: {
                             if (isSeparator) return "transparent";
                             if (root._dropDragActive && index === root._dropDragFromIdx)
-                                return Theme.withAlpha(Theme.primary, 0.25);
+                                return Theme.withAlpha(Theme.primary, 0.24);
+                            if (dropdownEntryRow.isActive)
+                                return Theme.selectedContainer;
+                            if (dropdownItemArea.pressed)
+                                return Theme.surfacePressed;
                             if (dropdownItemArea.containsMouse)
-                                return Theme.withAlpha(Theme.primary, 0.15);
+                                return Theme.surfaceHover;
                             return "transparent";
                         }
+                        Behavior on color { ColorAnimation { duration: 100 } }
 
-                         readonly property bool isSeparator: modelData.value === "separator"
+                        readonly property bool isSeparator: modelData.value === "separator"
                         readonly property bool isPinned: modelData.value === "pinned" || modelData.value === "bookmark"
                         readonly property bool isCustom: modelData.value === "custom"
                         readonly property bool isActiveDrive: modelData.value === "drive" && modelData.path && (function() {
                             const cur = root._cleanPath(String(root.targetFolderUrl));
                             return cur === modelData.path || cur.startsWith(modelData.path + "/");
                         })()
+                        readonly property bool isActive: (!isCustom && root.currentFolderKey === modelData.value)
+                            || isActiveDrive
+                            || (modelData.value === "drives" && root._isOnDrive)
 
                         // Separator line
-                        Rectangle {
-                            anchors.left: parent.left; anchors.leftMargin: Theme.spacingS
-                            anchors.right: parent.right; anchors.rightMargin: Theme.spacingS
-                            anchors.verticalCenter: parent.verticalCenter
-                            height: 1
-                            color: Theme.withAlpha(Theme.outline, 0.12)
+                        DDivider {
                             visible: isSeparator
+                            anchors.centerIn: parent
+                            inset: Theme.spacingS
+                            color: Theme.outlineHeavy
                         }
 
                         // Normal item row (hidden for separator)
@@ -5343,7 +5719,9 @@ DesktopPluginComponent {
                                     anchors.centerIn: parent
                                     name: modelData.icon || "folder"
                                     size: 14
-                                    color: isPinned ? Theme.primary : ((root.currentFolderKey === modelData.value || isActiveDrive || (modelData.value === "drives" && root._isOnDrive)) ? Theme.primary : Theme.surfaceText)
+                                    color: dropdownEntryRow.isActive
+                                        ? Theme.accentOnSelectedContainer
+                                        : (isPinned ? Theme.primary : Theme.onSurfaceVariant)
                                     visible: !sbThemeIcon.visible
                                 }
                             }
@@ -5351,37 +5729,54 @@ DesktopPluginComponent {
                             StyledText {
                                 text: modelData.label
                                 font.pixelSize: Theme.fontSizeSmall
-                                font.bold: isPinned || (root.currentFolderKey === modelData.value && !isCustom) || isActiveDrive || (modelData.value === "drives" && root._isOnDrive)
+                                font.weight: dropdownEntryRow.isActive || isPinned ? Theme.fontWeightMedium : Theme.fontWeight
                                 // "File Name Color" overrides every sidebar label; when
-                                // unset the pinned / active-folder highlights apply.
+                                // unset DMS selectedContainer / onSurface tokens apply.
                                 color: root.nameColor !== ""
                                     ? root.nameColor
-                                    : (isPinned ? Theme.primary : ((root.currentFolderKey === modelData.value && !isCustom) || isActiveDrive || (modelData.value === "drives" && root._isOnDrive) ? root.folderColor : Theme.surfaceText))
+                                    : (dropdownEntryRow.isActive ? Theme.onSelectedContainer : Theme.onSurface)
                                 anchors.verticalCenter: parent.verticalCenter
                                 elide: Text.ElideRight
-                                width: parent.width - (modelData.value === "favorite" || modelData.value === "bookmark" ? 25 : modelData.value === "trash" ? 40 : (modelData.value === "drive" && modelData.mounted) ? 25 : 0) - Theme.spacingS
+                                width: parent.width - 16 - Theme.spacingS - ((modelData.value === "favorite" || modelData.value === "bookmark" || (modelData.value === "drive" && modelData.mounted && !modelData.isGvfs)) ? 24 : (root.currentFolderKey === "trash" && modelData.value === "trash") ? 44 : 0)
                             }
+                        }
 
-                            // Delete button (favorites + bookmarks)
-                            StyledText {
-                                text: "✕"
-                                font.pixelSize: Theme.fontSizeSmall
+                        // Delete button (favorites + bookmarks)
+                        Rectangle {
+                            width: 22
+                            height: 22
+                            radius: Theme.cornerRadiusS
+                            anchors.right: parent.right
+                            anchors.rightMargin: Theme.spacingXS
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: Theme.errorHover
+                            visible: !isSeparator && dropdownItemArea.containsMouse && (modelData.value === "favorite" || modelData.value === "bookmark")
+
+                            DankIcon {
+                                anchors.centerIn: parent
+                                name: "close"
+                                size: 13
                                 color: Theme.error
-                                anchors.verticalCenter: parent.verticalCenter
-                                anchors.right: parent.right
-                                visible: dropdownItemArea.containsMouse && (modelData.value === "favorite" || modelData.value === "bookmark")
                             }
+                        }
 
-                            // Eject button (mounted drives)
-                            StyledText {
-                                text: "⏏"
-                                font.pixelSize: Theme.fontSizeSmall
-                                color: root.folderColor
-                                anchors.verticalCenter: parent.verticalCenter
-                                anchors.right: parent.right
-                                visible: dropdownItemArea.containsMouse && modelData.value === "drive" && modelData.mounted && !modelData.isGvfs
+                        // Eject button (mounted drives)
+                        Rectangle {
+                            width: 22
+                            height: 22
+                            radius: Theme.cornerRadiusS
+                            anchors.right: parent.right
+                            anchors.rightMargin: Theme.spacingXS
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: Theme.surfaceHover
+                            visible: !isSeparator && dropdownItemArea.containsMouse && modelData.value === "drive" && modelData.mounted && !modelData.isGvfs
+
+                            DankIcon {
+                                anchors.centerIn: parent
+                                name: "eject"
+                                size: 13
+                                color: Theme.onSurfaceVariant
                             }
-
                         }
 
                         MouseArea {
@@ -5484,14 +5879,25 @@ DesktopPluginComponent {
                         }
 
                         // Empty trash button (on top of all MouseAreas)
-                        StyledText {
-                            text: i18n("Empty")
-                            font.pixelSize: Theme.fontSizeSmall - 1
-                            color: emptyBtn.containsMouse ? "#FF1744" : Theme.error
+                        Rectangle {
+                            id: emptyBtnWrap
                             anchors.verticalCenter: parent.verticalCenter
                             anchors.right: parent.right
-                            anchors.rightMargin: 6
+                            anchors.rightMargin: Theme.spacingXS
+                            width: emptyLbl.implicitWidth + Theme.spacingS * 1.5
+                            height: 22
+                            radius: Theme.cornerRadiusS
+                            color: emptyBtn.containsMouse ? Theme.errorHover : "transparent"
                             visible: !isSeparator && root.currentFolderKey === "trash" && modelData.value === "trash"
+
+                            StyledText {
+                                id: emptyLbl
+                                anchors.centerIn: parent
+                                text: i18n("Empty")
+                                font.pixelSize: Theme.fontSizeSmall - 1
+                                font.weight: Theme.fontWeightMedium
+                                color: Theme.error
+                            }
 
                             MouseArea {
                                 id: emptyBtn
@@ -5786,32 +6192,66 @@ DesktopPluginComponent {
             }
         }
 
+        enter: Transition {
+            enabled: !Theme.reduceMotion
+            NumberAnimation {
+                property: "opacity"
+                from: 0
+                to: 1
+                duration: Theme.expressiveDurations.expressiveFastEffects
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Theme.expressiveCurves.expressiveFastEffects
+            }
+        }
+
+        exit: Transition {
+            enabled: !Theme.reduceMotion
+            NumberAnimation {
+                property: "opacity"
+                from: 1
+                to: 0
+                duration: Theme.expressiveDurations.expressiveFastEffects
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Theme.expressiveCurves.expressiveFastEffects
+            }
+        }
+
         background: Rectangle {
-            // Color follows the Popup Color setting (empty = theme default)
-            color: root.popupColor !== "" ? root.popupColor : Theme.surfaceContainer
-            radius: Theme.cornerRadius
-            border.color: Theme.withAlpha(Theme.outline, 0.15)
-            border.width: 1
+            // Color follows the Popup Color setting (empty = DMS surface)
+            color: root._dmsMenuSurface
+            radius: Theme.windowRadius
+            border.color: root._dmsMenuBorder
+            border.width: root._dmsMenuBorderWidth
+
+            DmsCommon.ElevationShadow {
+                anchors.fill: parent
+                z: -1
+                level: Theme.elevationLevel2
+                targetRadius: parent.radius
+                targetColor: "transparent"
+                shadowEnabled: Theme.elevationEnabled
+            }
         }
 
         contentItem: Column {
             id: driveListColumn
             anchors.fill: parent
             anchors.margins: Theme.spacingS
-            spacing: 2
+            spacing: Theme.groupedListGap
 
             StyledText {
                 text: i18n("Drives")
-                font.pixelSize: Theme.fontSizeSmall
-                font.bold: true
-                color: Theme.surfaceVariantText
+                font.pixelSize: Theme.fontSizeSmall - 1
+                font.weight: Theme.fontWeightMedium
+                color: Theme.onSurfaceVariant
                 height: 24
+                leftPadding: Theme.spacingS
                 verticalAlignment: Text.AlignVCenter
             }
 
-            Rectangle {
-                height: 1
-                color: Theme.withAlpha(Theme.outline, 0.12)
+            DDivider {
+                inset: Theme.spacingS
+                color: Theme.outlineHeavy
             }
 
             Repeater {
@@ -5820,9 +6260,12 @@ DesktopPluginComponent {
                 delegate: Rectangle {
                     id: driveDelegateRoot
                     width: parent.width
-                    height: 28
-                    radius: Theme.cornerRadius - 2
-                    color: driveItemArea.containsMouse ? Theme.withAlpha(Theme.primary, 0.15) : "transparent"
+                    height: 36
+                    radius: Theme.cornerRadiusM
+                    color: driveItemArea.pressed
+                        ? Theme.surfacePressed
+                        : (driveItemArea.containsMouse ? Theme.surfaceHover : "transparent")
+                    Behavior on color { ColorAnimation { duration: 100 } }
 
                     readonly property var _d: modelData
                     // "222G / 1.6T" when free space is known, otherwise raw size

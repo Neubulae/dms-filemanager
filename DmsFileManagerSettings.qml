@@ -100,7 +100,7 @@ PluginSettings {
             width: parent.width
             implicitHeight: 50
 
-            readonly property string value: pluginData?.popupColor ?? "#3E2A4D"
+            readonly property string value: pluginData?.popupColor ?? ""
             readonly property bool isDirty: false
 
             function resetToDefault() {
