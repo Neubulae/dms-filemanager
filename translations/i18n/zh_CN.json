@@ -194,5 +194,12 @@
   "Idle Time": "空闲时长",
   "Choose Folder": "选择文件夹",
   "Image Folder": "图片文件夹",
-  "Use This Folder": "使用此文件夹"
+  "Use This Folder": "使用此文件夹",
+  "Column Grid": "纵向网格",
+  "SideBar": "侧边栏",
+  "Show SideBar": "显示侧边栏",
+  "Show the left navigation sidebar column.": "显示左侧导航栏。",
+  "System Icons": "系统图标",
+  "Use System Icon Theme": "使用系统图标主题",
+  "Use icons from the system icon theme for files, folders, and sidebar entries.": "为文件、文件夹和侧边栏入口使用系统图标主题的图标。"
 }

@@ -26,6 +26,7 @@ Popup {
     property string filePath: ""
     property string fileName: ""
     property bool isDir: false
+    property string themeIconSource: ""
     // Custom background color injected from the plugin root (empty = theme)
     property string popupColor: ""
     
@@ -108,11 +109,31 @@ Popup {
                 width: parent.width
                 spacing: Theme.spacingS
 
-                DankIcon {
-                    name: infoDialog.isDir ? "folder" : "description"
-                    size: 28
-                    color: Theme.primary
+                Item {
+                    width: 28
+                    height: 28
                     anchors.verticalCenter: parent.verticalCenter
+
+                    Image {
+                        id: infoThemeIcon
+                        anchors.fill: parent
+                        source: infoDialog.themeIconSource
+                        fillMode: Image.PreserveAspectFit
+                        asynchronous: true
+                        cache: true
+                        smooth: true
+                        mipmap: true
+                        sourceSize: Qt.size(48, 48)
+                        visible: infoDialog.themeIconSource !== "" && status === Image.Ready
+                    }
+
+                    DankIcon {
+                        anchors.centerIn: parent
+                        name: infoDialog.isDir ? "folder" : "description"
+                        size: 28
+                        color: Theme.primary
+                        visible: !infoThemeIcon.visible
+                    }
                 }
 
                 StyledText {

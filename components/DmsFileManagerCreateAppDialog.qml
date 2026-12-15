@@ -295,13 +295,31 @@ Popup {
                                     
                                     Image {
                                         id: appImg
-                                        source: model.appIcon ? Quickshell.iconPath(model.appIcon) : ""
+                                        source: {
+                                            if (!model.appIcon)
+                                                return "";
+                                            if (typeof IconThemeService !== "undefined")
+                                                IconThemeService.revision;
+                                            if (model.appIcon.startsWith("file://"))
+                                                return model.appIcon;
+                                            if (model.appIcon.startsWith("/"))
+                                                return "file://" + model.appIcon;
+                                            if (typeof Paths !== "undefined" && Paths.resolveIconPath) {
+                                                const resolved = Paths.resolveIconPath(model.appIcon);
+                                                if (resolved !== "")
+                                                    return resolved;
+                                            }
+                                            return Quickshell.iconPath(model.appIcon, true);
+                                        }
                                         width: 36
                                         height: 36
                                         anchors.verticalCenter: parent.verticalCenter
-                                        visible: model.appIcon !== ""
+                                        visible: model.appIcon !== "" && String(source) !== ""
                                         fillMode: Image.PreserveAspectFit
                                         asynchronous: true
+                                        smooth: true
+                                        mipmap: true
+                                        sourceSize: Qt.size(48, 48)
                                     }
                                     
                                     DankIcon {

@@ -16,6 +16,8 @@ Item {
     property string iconName: "insert_drive_file"
     property string iconColor: ""
     property string itemType: "other"
+    property string themeIconSource: ""
+    property bool isStack: false
 
     readonly property bool isImage: root.itemType === "image"
     readonly property bool isAudio: root.itemType === "audio"
@@ -23,14 +25,70 @@ Item {
     readonly property bool isVideo: root.itemType === "video"
 
     property string artSource: ""
-    property bool showThumbnail: (isImage || isAudio || isPDF || isVideo || root.appIcon !== "") && !isDir && artSource !== "failed"
+    readonly property string _appIconSource: {
+        if (root.appIcon === "")
+            return "";
+        if (typeof IconThemeService !== "undefined")
+            IconThemeService.revision;
+        if (root.appIcon.startsWith("file://"))
+            return root.appIcon;
+        if (root.appIcon.startsWith("/"))
+            return "file://" + root.appIcon;
+        if (typeof Paths !== "undefined" && Paths.resolveIconPath) {
+            const resolved = Paths.resolveIconPath(root.appIcon);
+            if (resolved !== "")
+                return resolved;
+        }
+        return Quickshell.iconPath(root.appIcon, true);
+    }
+    readonly property string _mediaSource: {
+        if (root._appIconSource !== "") return root._appIconSource;
+        if (root.artSource.startsWith("file://")) return root.artSource;
+        if (root.isImage && root.filePath !== "" && root.artSource !== "failed") {
+            return root.filePath.startsWith("file://") ? root.filePath : "file://" + root.filePath;
+        }
+        return "";
+    }
+    readonly property bool showThumbnail: !isDir && root._mediaSource !== ""
+        && (isImage || isAudio || isPDF || isVideo || root._appIconSource !== "")
+        && artSource !== "failed"
+    readonly property bool mediaReady: root.showThumbnail && img.status === Image.Ready
+    readonly property bool themeReady: !root.mediaReady && !root.isStack && root.themeIconSource !== "" && themeImg.status === Image.Ready
+    readonly property int _iconPad: Math.min(width, height) > 28 ? 4 : 0
 
     DankIcon {
         anchors.centerIn: parent
         name: root.iconName
         size: parent.width * 0.8
         color: root.iconColor !== "" ? root.iconColor : Theme.surfaceText
-        visible: !root.showThumbnail || img.status !== Image.Ready
+        visible: !root.mediaReady && !root.themeReady
+        scale: root.hover ? 1.08 : 1.0
+        Behavior on scale { NumberAnimation { duration: 150 } }
+    }
+
+    Image {
+        id: themeImg
+        anchors.centerIn: parent
+        width: Math.max(1, parent.width - root._iconPad)
+        height: Math.max(1, parent.height - root._iconPad)
+        source: (!root.mediaReady && !root.isStack) ? root.themeIconSource : ""
+        fillMode: Image.PreserveAspectFit
+        asynchronous: true
+        cache: true
+        smooth: true
+        mipmap: true
+        readonly property bool _isScalable: {
+            const s = String(source);
+            if (!s) return false;
+            if (s.startsWith("image:") || s.startsWith("data:")) return true;
+            const clean = s.replace(/[?#].*$/, "").toLowerCase();
+            return clean.endsWith(".svg") || clean.endsWith(".svgz");
+        }
+        readonly property real _dpr: Screen.devicePixelRatio || 1
+        readonly property int _reqSize: Math.max(16, Math.ceil((_isScalable ? Math.min(width, height) : Math.min(width, height) * _dpr) / 4) * 4)
+        sourceSize.width: _reqSize
+        sourceSize.height: _reqSize
+        visible: root.themeReady
         scale: root.hover ? 1.08 : 1.0
         Behavior on scale { NumberAnimation { duration: 150 } }
     }
@@ -40,17 +98,7 @@ Item {
         anchors.centerIn: parent
         width: parent.width - 4
         height: parent.height - 4
-        source: {
-            if (root.appIcon !== "") {
-                if (root.appIcon.startsWith("file://")) return root.appIcon;
-                return Quickshell.iconPath(root.appIcon);
-            }
-            if (root.artSource.startsWith("file://")) return root.artSource;
-            if (root.isImage && root.filePath !== "") {
-                return root.filePath.startsWith("file://") ? root.filePath : "file://" + root.filePath;
-            }
-            return "";
-        }
+        source: root._mediaSource
         fillMode: Image.PreserveAspectFit
         asynchronous: true
         sourceSize.width: 64
@@ -177,7 +225,10 @@ Item {
         });
     }
 
-    onFilePathChanged: requestThumbnail()
+    onFilePathChanged: {
+        artSource = "";
+        requestThumbnail();
+    }
     onIsAudioChanged: requestThumbnail()
     onIsPDFChanged: requestThumbnail()
     onIsVideoChanged: requestThumbnail()

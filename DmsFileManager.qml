@@ -91,8 +91,23 @@ DesktopPluginComponent {
     // so the filtered copy must be rebuilt when the sort field changes.
     onSortByChanged: Qt.callLater(updateFilteredModel)
     readonly property string viewMode: pluginData.viewMode ?? "grid"
+    onViewModeChanged: {
+        if (typeof fileGrid !== "undefined" && fileGrid) {
+            fileGrid.contentX = 0;
+            fileGrid.contentY = 0;
+        }
+    }
     readonly property string headerPosition: pluginData.headerPosition ?? "bottom"
     property bool showHeader: pluginData.showHeader ?? true
+    readonly property bool showSidebar: pluginData.showSidebar ?? true
+    readonly property bool _sidebarDocked: showSidebar && sidebarPinned
+    readonly property bool useSystemIconTheme: pluginData.useSystemIconTheme ?? true
+    onShowSidebarChanged: {
+        if (!showSidebar) {
+            if (folderDropdown.opened) folderDropdown.close();
+            if (driveListPopup.visible) driveListPopup.close();
+        }
+    }
     readonly property var pinnedPaths: pluginData.pinnedPaths ?? []
     onPinnedPathsChanged: { updateFilteredModel(); buildFolderDropdownModel(); }
 
@@ -119,7 +134,7 @@ DesktopPluginComponent {
         // it on focus loss also discards the pending paste ops.
         if (overwriteDialog.opened) { overwriteDialog.close(); root._pastePendingOps = []; root._pasteOverwriteAll = false; }
         // Pinned sidebar is a persistent panel — only close when unpinned.
-        if (!sidebarPinned && folderDropdown.opened) folderDropdown.close();
+        if (!root._sidebarDocked && folderDropdown.opened) folderDropdown.close();
         if (emptyTrashConfirm.visible) emptyTrashConfirm.close();
         if (driveListPopup.visible) driveListPopup.close();
         if (createDropdown.visible) createDropdown.close();
@@ -207,6 +222,7 @@ DesktopPluginComponent {
     // bindings re-evaluate when _pluginFlatTranslations or I18n.translations change)
     property var _viewModeOptions: [
         { label: i18n("Grid View"), value: "grid", icon: "grid_view" },
+        { label: i18n("Column Grid"), value: "grid_vertical", icon: "view_column" },
         { label: i18n("List View"), value: "list", icon: "view_list" },
         { label: i18n("Compact View"), value: "compact", icon: "view_module" }
     ]
@@ -243,6 +259,8 @@ DesktopPluginComponent {
 
     readonly property bool isScrolledDown: viewMode === "grid"
         ? (typeof fileGrid !== "undefined" && fileGrid ? fileGrid.contentY > 50 : false)
+        : viewMode === "grid_vertical"
+        ? (typeof fileGrid !== "undefined" && fileGrid ? fileGrid.contentX > 50 : false)
         : viewMode === "list"
         ? (typeof fileList !== "undefined" && fileList ? fileList.contentY > 50 : false)
         : viewMode === "compact"
@@ -1434,6 +1452,7 @@ DesktopPluginComponent {
     function _rebuildI18nArrays() {
         root._viewModeOptions = [
             { label: i18n("Grid View"), value: "grid", icon: "grid_view" },
+            { label: i18n("Column Grid"), value: "grid_vertical", icon: "view_column" },
             { label: i18n("List View"), value: "list", icon: "view_list" },
             { label: i18n("Compact View"), value: "compact", icon: "view_module" }
         ];
@@ -2108,7 +2127,8 @@ DesktopPluginComponent {
     onFolderColorChanged: updateFilteredModel()
 
     function scrollToTop() {
-        if (viewMode === "grid" && typeof fileGrid !== "undefined" && fileGrid) {
+        if ((viewMode === "grid" || viewMode === "grid_vertical") && typeof fileGrid !== "undefined" && fileGrid) {
+            fileGrid.contentX = 0;
             fileGrid.contentY = 0;
         } else if (viewMode === "list" && typeof fileList !== "undefined" && fileList) {
             fileList.contentY = 0;
@@ -2493,6 +2513,204 @@ DesktopPluginComponent {
         return "other";
     }
 
+    // ── System icon theme resolution ──────────────────────────────────────────
+    readonly property string _iconThemeKey: {
+        if (typeof IconThemeService === "undefined")
+            return "";
+        const dir = (IconThemeService.folderIcons && IconThemeService.folderIcons.dir)
+            ? IconThemeService.folderIcons.dir : "";
+        return String(IconThemeService.revision) + "|" + String(IconThemeService.managedTheme || "") + "|" + String(dir);
+    }
+    property var _themeIconCache: ({})
+    property string _themeIconCacheKey: ""
+
+    readonly property var _specialDirIconMap: {
+        const m = {};
+        const add = (loc, icons) => {
+            const raw = String(loc || "").trim();
+            if (!raw) return;
+            const clean = root._cleanPath(raw).replace(/\/+$/, "");
+            if (clean) m[clean] = icons;
+        };
+        const home = root._cleanPath(Platform.StandardPaths.writableLocation(Platform.StandardPaths.HomeLocation)).replace(/\/+$/, "");
+        add(home, ["user-home", "folder-home", "folder"]);
+        add(Platform.StandardPaths.writableLocation(Platform.StandardPaths.DesktopLocation), ["user-desktop", "folder-desktop", "folder"]);
+        add(Platform.StandardPaths.writableLocation(Platform.StandardPaths.DownloadLocation), ["folder-download", "folder-downloads", "folder"]);
+        add(Platform.StandardPaths.writableLocation(Platform.StandardPaths.DocumentsLocation), ["folder-documents", "folder-document", "folder"]);
+        add(Platform.StandardPaths.writableLocation(Platform.StandardPaths.MusicLocation), ["folder-music", "folder-sound", "folder"]);
+        add(Platform.StandardPaths.writableLocation(Platform.StandardPaths.PicturesLocation), ["folder-pictures", "folder-images", "folder"]);
+        add(Platform.StandardPaths.writableLocation(Platform.StandardPaths.MoviesLocation), ["folder-videos", "folder-video", "folder"]);
+        if (home) {
+            add(home + "/.local/share/Trash", ["user-trash", "user-trash-full", "folder"]);
+            add(home + "/.local/share/Trash/files", ["user-trash", "user-trash-full", "folder"]);
+            add(home + "/Public", ["folder-publicshare", "folder-public", "folder"]);
+            add(home + "/公共", ["folder-publicshare", "folder-public", "folder"]);
+            add(home + "/Templates", ["folder-templates", "folder"]);
+            add(home + "/模板", ["folder-templates", "folder"]);
+            add(home + "/Projects", ["folder-projects", "folder-development", "folder"]);
+            add(home + "/projects", ["folder-projects", "folder-development", "folder"]);
+            add(home + "/项目", ["folder-projects", "folder-development", "folder"]);
+        }
+        m["/"] = ["drive-harddisk", "folder-root", "folder"];
+        return m;
+    }
+
+    function _resolveSingleThemeIcon(name) {
+        if (!name) return "";
+        const key = root._iconThemeKey;
+        if (root._themeIconCacheKey !== key) {
+            root._themeIconCache = ({});
+            root._themeIconCacheKey = key;
+        }
+        if (Object.prototype.hasOwnProperty.call(root._themeIconCache, name))
+            return root._themeIconCache[name];
+        let url = "";
+        if (typeof Paths !== "undefined" && Paths.themedIconPath) {
+            url = Paths.themedIconPath(name) || "";
+        } else {
+            url = Quickshell.iconPath(name, true) || "";
+        }
+        root._themeIconCache[name] = url;
+        return url;
+    }
+
+    function resolveThemeIconFromList(candidates, themeKey) {
+        if (themeKey === undefined) {}
+        if (!candidates || !candidates.length) return "";
+        for (let i = 0; i < candidates.length; i++) {
+            const url = root._resolveSingleThemeIcon(candidates[i]);
+            if (url !== "") return url;
+        }
+        return "";
+    }
+
+    function getThemeIconCandidates(fileName, isDir, filePath) {
+        if (isDir) {
+            if (filePath) {
+                const rawClean = root._cleanPath(String(filePath)).replace(/\/+$/, "");
+                const clean = rawClean === "" ? "/" : rawClean;
+                const special = root._specialDirIconMap[clean];
+                if (special) return special;
+            }
+            return ["folder", "inode-directory"];
+        }
+        const name = String(fileName || "");
+        const dot = name.lastIndexOf(".");
+        const ext = dot > 0 ? name.substring(dot + 1).toLowerCase() : "";
+        switch (ext) {
+            case "jpg": case "jpeg": return ["image-jpeg", "image-x-generic"];
+            case "png": return ["image-png", "image-x-generic"];
+            case "gif": return ["image-gif", "image-x-generic"];
+            case "svg": case "svgz": return ["image-svg+xml", "image-x-generic"];
+            case "webp": case "bmp": case "ico": case "tif": case "tiff": case "avif": case "heic":
+                return ["image-x-generic"];
+            case "mp3": return ["audio-mpeg", "audio-x-generic"];
+            case "flac": return ["audio-flac", "audio-x-generic"];
+            case "ogg": case "opus": return ["audio-x-vorbis+ogg", "audio-x-generic"];
+            case "wav": return ["audio-x-wav", "audio-x-generic"];
+            case "m4a": case "aac": case "wma":
+                return ["audio-x-generic"];
+            case "mp4": case "m4v": return ["video-mp4", "video-x-generic"];
+            case "mkv": return ["video-x-matroska", "video-x-generic"];
+            case "webm": return ["video-webm", "video-x-generic"];
+            case "avi": case "mov": case "flv": case "wmv": case "mpg": case "mpeg":
+                return ["video-x-generic"];
+            case "pdf": return ["application-pdf", "x-office-document", "text-x-generic"];
+            case "doc": return ["application-msword", "x-office-document", "text-x-generic"];
+            case "docx": return ["application-vnd.openxmlformats-officedocument.wordprocessingml.document", "application-msword", "x-office-document", "text-x-generic"];
+            case "odt": return ["application-vnd.oasis.opendocument.text", "x-office-document", "text-x-generic"];
+            case "rtf": return ["application-rtf", "text-rtf", "x-office-document", "text-x-generic"];
+            case "xls": return ["application-vnd.ms-excel", "x-office-spreadsheet", "text-x-generic"];
+            case "xlsx": return ["application-vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application-vnd.ms-excel", "x-office-spreadsheet", "text-x-generic"];
+            case "ods": return ["application-vnd.oasis.opendocument.spreadsheet", "x-office-spreadsheet", "text-x-generic"];
+            case "csv": return ["text-csv", "application-vnd.ms-excel", "x-office-spreadsheet", "text-x-generic"];
+            case "tsv": return ["text-tab-separated-values", "text-csv", "text-x-generic"];
+            case "ppt": return ["application-vnd.ms-powerpoint", "x-office-presentation", "text-x-generic"];
+            case "pptx": return ["application-vnd.openxmlformats-officedocument.presentationml.presentation", "application-vnd.ms-powerpoint", "x-office-presentation", "text-x-generic"];
+            case "odp": return ["application-vnd.oasis.opendocument.presentation", "x-office-presentation", "text-x-generic"];
+            case "epub": return ["application-epub+zip", "x-office-document", "application-x-generic"];
+            case "iso": return ["application-x-iso9660-image", "application-x-cd-image", "application-x-iso", "media-optical"];
+            case "img": case "dmg": return ["application-x-raw-disk-image", "application-x-apple-diskimage", "application-x-cd-image", "media-optical"];
+            case "zip": return ["application-zip", "package-x-generic", "application-x-archive"];
+            case "tar": case "gz": case "tgz": case "bz2": case "xz": case "zst": case "lz4":
+                return ["application-x-compressed-tar", "application-x-tar", "package-x-generic"];
+            case "7z": return ["application-x-7z-compressed", "package-x-generic"];
+            case "rar": return ["application-vnd.rar", "application-x-rar", "package-x-generic"];
+            case "deb": case "rpm": case "pkg": case "apk":
+                return ["application-x-deb", "application-x-rpm", "package-x-generic"];
+            case "sh": case "bash": case "zsh": case "fish":
+                return ["application-x-shellscript", "text-x-script", "text-x-generic"];
+            case "py": return ["text-x-python", "text-x-script", "text-x-generic"];
+            case "js": case "mjs": case "cjs": case "ts": case "tsx": case "jsx":
+                return ["application-javascript", "text-x-javascript", "text-x-script", "text-x-generic"];
+            case "rs": case "go": case "c": case "h": case "hpp": case "cpp": case "cc": case "cxx":
+            case "java": case "kt": case "swift": case "rb": case "php": case "lua": case "pl":
+            case "nix": case "qml": case "vue": case "svelte":
+                return ["text-x-script", "text-x-generic"];
+            case "html": case "htm": return ["text-html", "text-x-generic"];
+            case "css": case "scss": case "less": return ["text-css", "text-x-script", "text-x-generic"];
+            case "json": case "xml": case "yaml": case "yml": case "toml": case "ini": case "conf": case "cfg":
+                return ["application-json", "text-xml", "text-x-generic"];
+            case "sql": return ["application-sql", "text-x-script", "text-x-generic"];
+            case "md": case "markdown": return ["text-markdown", "text-x-generic"];
+            case "txt": case "log": return ["text-plain", "text-x-generic"];
+            case "ttf": case "otf": case "woff": case "woff2":
+                return ["font-x-generic", "application-x-font-ttf"];
+            case "appimage": return ["application-vnd.appimage", "application-x-executable", "application-x-generic"];
+            case "exe": case "msi": return ["application-x-ms-dos-executable", "application-x-executable", "application-x-generic"];
+            case "desktop": return ["application-x-desktop", "application-x-executable", "text-x-generic"];
+            case "so": case "dll": return ["application-x-sharedlib", "application-x-generic"];
+            default: return ["application-x-generic", "text-x-generic", "unknown"];
+        }
+    }
+
+    function resolveFileThemeIcon(fileName, isDir, filePath, isStack, themeKey) {
+        if (!root.useSystemIconTheme || isStack) return "";
+        return root.resolveThemeIconFromList(root.getThemeIconCandidates(fileName, isDir, filePath), themeKey);
+    }
+
+    function resolveSidebarThemeIcon(modelData, themeKey) {
+        if (!root.useSystemIconTheme || !modelData) return "";
+        let candidates;
+        switch (modelData.value) {
+            case "home": candidates = ["user-home", "folder-home", "folder"]; break;
+            case "root": candidates = ["drive-harddisk", "folder-root", "folder"]; break;
+            case "desktop": candidates = ["user-desktop", "folder-desktop", "folder"]; break;
+            case "downloads": candidates = ["folder-download", "folder-downloads", "folder"]; break;
+            case "music": candidates = ["folder-music", "folder-sound", "folder"]; break;
+            case "pictures": candidates = ["folder-pictures", "folder-images", "folder"]; break;
+            case "videos": candidates = ["folder-videos", "folder-video", "folder"]; break;
+            case "documents": candidates = ["folder-documents", "folder-document", "folder"]; break;
+            case "trash": candidates = ["user-trash", "user-trash-full"]; break;
+            case "drives": candidates = ["drive-harddisk", "computer", "drive-multidisk"]; break;
+            case "drive":
+                if (modelData.icon === "usb")
+                    candidates = ["drive-removable-media-usb", "drive-removable-media", "media-removable", "drive-harddisk"];
+                else if (modelData.icon === "smartphone")
+                    candidates = ["phone", "smartphone", "multimedia-player", "drive-removable-media"];
+                else
+                    candidates = ["drive-harddisk", "drive-multidisk", "media-optical"];
+                break;
+            case "bookmark":
+            case "favorite":
+            case "pinned": {
+                if (modelData.path) {
+                    const rawClean = root._cleanPath(String(modelData.path)).replace(/\/+$/, "");
+                    const clean = rawClean === "" ? "/" : rawClean;
+                    const special = root._specialDirIconMap[clean];
+                    if (special) { candidates = special; break; }
+                }
+                candidates = modelData.value === "favorite"
+                    ? ["emblem-favorite", "user-bookmarks", "folder-favorites", "folder"]
+                    : ["user-bookmarks", "folder-bookmark", "folder"];
+                break;
+            }
+            default:
+                candidates = ["folder", "inode-directory"];
+        }
+        return root.resolveThemeIconFromList(candidates, themeKey);
+    }
+
     function getIconName(fileName, isDir) {
         if (isDir) return "folder";
         
@@ -2636,12 +2854,12 @@ DesktopPluginComponent {
             MouseArea {
                 id: sidebarToggleBtn
                 anchors.left: parent.left
-                anchors.leftMargin: root.sidebarPinned ? folderDropdown.width : 0
+                anchors.leftMargin: root._sidebarDocked ? folderDropdown.width : 0
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 0
                 width: 20; height: 20
                 z: 1
-                visible: root.showHeader ? !root.sidebarPinned : false
+                visible: root.showHeader && root.showSidebar && !root.sidebarPinned
                 cursorShape: Qt.PointingHandCursor
                 onClicked: folderDropdown.visible ? folderDropdown.close() : folderDropdown.open()
 
@@ -2673,8 +2891,8 @@ DesktopPluginComponent {
                     ? (backBtn.visible ? backBtn.right : (sidebarToggleBtn.visible ? sidebarToggleBtn.right : parent.left))
                     : (sidebarToggleBtn.visible ? sidebarToggleBtn.right : parent.left)
                 anchors.leftMargin: root.headerPosition === "top"
-? (backBtn.visible ? 8 : (sidebarToggleBtn.visible ? 8 : (root.sidebarPinned ? folderDropdown.width - 15 - Theme.spacingM + 8 + 10 : 8)))
-            : (sidebarToggleBtn.visible ? 8 : (root.sidebarPinned ? folderDropdown.width - 15 - Theme.spacingM + 8 + 10 : 8))
+? (backBtn.visible ? 8 : (sidebarToggleBtn.visible ? 8 : (root._sidebarDocked ? folderDropdown.width - 15 - Theme.spacingM + 8 + 10 : 8)))
+            : (sidebarToggleBtn.visible ? 8 : (root._sidebarDocked ? folderDropdown.width - 15 - Theme.spacingM + 8 + 10 : 8))
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 0
                 width: 20; height: 20
@@ -2920,7 +3138,7 @@ DesktopPluginComponent {
             MouseArea {
                 id: backBtn
                 anchors.left: sidebarToggleBtn.visible ? sidebarToggleBtn.right : parent.left
-                anchors.leftMargin: sidebarToggleBtn.visible ? 8 : (root.sidebarPinned ? folderDropdown.width - 15 - Theme.spacingM + 8 + 10 : 8)
+                anchors.leftMargin: sidebarToggleBtn.visible ? 8 : (root._sidebarDocked ? folderDropdown.width - 15 - Theme.spacingM + 8 + 10 : 8)
                 anchors.top: parent.top
                 width: 20
                 height: 24
@@ -3140,6 +3358,7 @@ DesktopPluginComponent {
                         DankIcon {
                             anchors.centerIn: parent
                             name: root.viewMode === "grid" ? "grid_view"
+                                : root.viewMode === "grid_vertical" ? "view_column"
                                 : root.viewMode === "list" ? "view_list"
                                 : "view_module"
                             size: 16
@@ -3152,7 +3371,7 @@ DesktopPluginComponent {
                     Popup {
                         id: viewModeDropdown
                         parent: viewModeBtn
-                        width: 130
+                        width: 155
                         height: viewModeColumn.implicitHeight + Theme.spacingS * 2
                         padding: 0
         modal: false
@@ -3170,7 +3389,7 @@ DesktopPluginComponent {
             border.width: 1
             clip: true
             focus: true
-            Keys.onEscapePressed: { if (sidebarPinned) folderDropdown.close(); }
+            Keys.onEscapePressed: { if (root._sidebarDocked) folderDropdown.close(); }
 
                             Column {
                                 id: viewModeColumn
@@ -3456,6 +3675,30 @@ DesktopPluginComponent {
                                             StyledText { anchors.centerIn: parent; text: modelData.label; font.pixelSize: Theme.fontSizeSmall - 1; color: (root.headerPosition === modelData.val) ? Theme.onPrimary : Theme.surfaceText }
                                             MouseArea { id: hpArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                                                 onClicked: { if (pluginService) pluginService.savePluginData(pluginId, "headerPosition", modelData.val); settingsDropdown.close() } } } }
+                                }
+                            }
+
+                            // SideBar show/hide toggle
+                            Row { width: parent.width; height: 24; spacing: Theme.spacingS
+                                StyledText { text: i18n("SideBar"); font.pixelSize: Theme.fontSizeSmall - 1; color: Theme.surfaceVariantText; width: 85; anchors.verticalCenter: parent.verticalCenter }
+                                Item { width: 40; height: parent.height; anchors.verticalCenter: parent.verticalCenter
+                                    DankIcon {
+                                        anchors.centerIn: parent; name: root.showSidebar ? "toggle_on" : "toggle_off"; size: 24
+                                        color: root.showSidebar ? Theme.primary : Theme.surfaceVariantText
+                                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                            onClicked: { if (pluginService) pluginService.savePluginData(pluginId, "showSidebar", !root.showSidebar) } } }
+                                }
+                            }
+
+                            // System Icon Theme toggle
+                            Row { width: parent.width; height: 24; spacing: Theme.spacingS
+                                StyledText { text: i18n("System Icons"); font.pixelSize: Theme.fontSizeSmall - 1; color: Theme.surfaceVariantText; width: 85; anchors.verticalCenter: parent.verticalCenter }
+                                Item { width: 40; height: parent.height; anchors.verticalCenter: parent.verticalCenter
+                                    DankIcon {
+                                        anchors.centerIn: parent; name: root.useSystemIconTheme ? "toggle_on" : "toggle_off"; size: 24
+                                        color: root.useSystemIconTheme ? Theme.primary : Theme.surfaceVariantText
+                                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                            onClicked: { if (pluginService) pluginService.savePluginData(pluginId, "useSystemIconTheme", !root.useSystemIconTheme) } } }
                                 }
                             }
 
@@ -3955,7 +4198,7 @@ DesktopPluginComponent {
             Item {
                 id: filesContainer
                 anchors.left: parent.left
-                anchors.leftMargin: root.sidebarPinned ? folderDropdown.width : 0
+                anchors.leftMargin: root._sidebarDocked ? folderDropdown.width : 0
                 anchors.right: parent.right
                 clip: true
 
@@ -3994,18 +4237,23 @@ DesktopPluginComponent {
                 GridView {
                     id: fileGrid
                     interactive: root.renamingFilePath === ""
-                    // Center grid content horizontally so left/right borders stay equal
+                    readonly property bool isColumnFlow: root.viewMode === "grid_vertical"
+                    // Row-first grid centers horizontally; column-first fills top-to-bottom
+                    // from the left edge and scrolls horizontally.
                     readonly property int _cols: Math.max(1, Math.floor((parent ? parent.width : root.cellSize) / root.cellSize))
                     anchors.top: parent.top
                     anchors.bottom: parent.bottom
-                    width: _cols * root.cellSize
-                    anchors.horizontalCenter: parent.horizontalCenter
+                    x: isColumnFlow ? 0 : Math.floor(((parent ? parent.width : width) - width) / 2)
+                    width: isColumnFlow ? (parent ? parent.width : 0) : (_cols * root.cellSize)
+                    flow: isColumnFlow ? GridView.FlowTopToBottom : GridView.FlowLeftToRight
+                    layoutDirection: Qt.LeftToRight
+                    clip: true
                     cellWidth: root.cellSize
                     cellHeight: root.cellSize + 16
                     model: filteredModel
-                    visible: root.viewMode === "grid"
+                    visible: root.viewMode === "grid" || root.viewMode === "grid_vertical"
                     boundsBehavior: Flickable.StopAtBounds
-                    cacheBuffer: cellHeight * 3
+                    cacheBuffer: isColumnFlow ? cellWidth * 3 : cellHeight * 3
 
                     // Smooth add/remove transitions
                     add: Transition {
@@ -4019,7 +4267,7 @@ DesktopPluginComponent {
                         width: fileGrid.cellWidth
                         height: fileGrid.cellHeight
                         dmsFileManager: root
-                        viewMode: "grid"
+                        viewMode: root.viewMode === "grid_vertical" ? "grid_vertical" : "grid"
                         layoutMode: false
                         thumbnailSize: 20
                         launchScale: 0.92
@@ -4152,7 +4400,15 @@ DesktopPluginComponent {
                         } else {
                             var target = fileGrid.visible ? fileGrid :
                                          (fileList.visible ? fileList : fileCompact)
-                            if (target && target.contentHeight > target.height) {
+                            if (target && root.viewMode === "grid_vertical") {
+                                if (target.contentWidth > target.width) {
+                                    wheel.accepted = true
+                                    var delta = wheel.angleDelta.x !== 0 ? wheel.angleDelta.x : wheel.angleDelta.y
+                                    target.contentX = Math.max(0, Math.min(
+                                        target.contentX - delta,
+                                        target.contentWidth - target.width))
+                                }
+                            } else if (target && target.contentHeight > target.height) {
                                 wheel.accepted = true
                                 target.contentY = Math.max(0, Math.min(
                                     target.contentY - wheel.angleDelta.y,
@@ -4753,6 +5009,9 @@ DesktopPluginComponent {
         id: infoDialog
         pluginLanguage: root.pluginLanguage
         popupColor: root.popupColor
+        themeIconSource: root.useSystemIconTheme
+            ? root.resolveFileThemeIcon(infoDialog.fileName, infoDialog.isDir, infoDialog.filePath, false, root._iconThemeKey)
+            : ""
     }
 
     // Overwrite Confirmation Dialog
@@ -4892,11 +5151,11 @@ DesktopPluginComponent {
         width: Math.min(root.width * 0.15, 240)
         height: root.height - 28
         padding: 0
-        modal: !sidebarPinned
+        modal: !root._sidebarDocked
         dim: false
-        closePolicy: sidebarPinned ? Popup.NoAutoClose : Popup.CloseOnPressOutside
+        closePolicy: root._sidebarDocked ? Popup.NoAutoClose : Popup.CloseOnPressOutside
         x: 15
-        visible: sidebarPinned || opened
+        visible: root.showSidebar && (sidebarPinned || opened)
         y: 15
 
         background: Rectangle {
@@ -5050,11 +5309,32 @@ DesktopPluginComponent {
                             anchors.verticalCenter: parent.verticalCenter
                             spacing: Theme.spacingS
 
-                            DankIcon {
-                                name: modelData.icon || "folder"
-                                size: 14
-                                color: isPinned ? Theme.primary : ((root.currentFolderKey === modelData.value || isActiveDrive || (modelData.value === "drives" && root._isOnDrive)) ? Theme.primary : Theme.surfaceText)
+                            Item {
+                                width: 16
+                                height: 16
                                 anchors.verticalCenter: parent.verticalCenter
+
+                                Image {
+                                    id: sbThemeIcon
+                                    anchors.fill: parent
+                                    source: root.useSystemIconTheme ? root.resolveSidebarThemeIcon(modelData, root._iconThemeKey) : ""
+                                    fillMode: Image.PreserveAspectFit
+                                    asynchronous: true
+                                    cache: true
+                                    smooth: true
+                                    mipmap: true
+                                    sourceSize.width: 24
+                                    sourceSize.height: 24
+                                    visible: source !== "" && status === Image.Ready
+                                }
+
+                                DankIcon {
+                                    anchors.centerIn: parent
+                                    name: modelData.icon || "folder"
+                                    size: 14
+                                    color: isPinned ? Theme.primary : ((root.currentFolderKey === modelData.value || isActiveDrive || (modelData.value === "drives" && root._isOnDrive)) ? Theme.primary : Theme.surfaceText)
+                                    visible: !sbThemeIcon.visible
+                                }
                             }
 
                             StyledText {
@@ -5541,13 +5821,36 @@ DesktopPluginComponent {
                             : modelData.size
 
                     // Icon — left side
-                    DankIcon {
+                    Item {
                         id: driveDelIcon
+                        width: 16
+                        height: 16
                         x: Theme.spacingS
                         anchors.verticalCenter: parent.verticalCenter
-                        name: modelData.icon || "hard_drive"
-                        size: 14
-                        color: modelData.mounted ? Theme.primary : Theme.surfaceVariantText
+
+                        Image {
+                            id: driveThemeIcon
+                            anchors.fill: parent
+                            source: root.useSystemIconTheme
+                                ? root.resolveSidebarThemeIcon({ value: "drive", icon: modelData.icon || "hard_drive" }, root._iconThemeKey)
+                                : ""
+                            fillMode: Image.PreserveAspectFit
+                            asynchronous: true
+                            cache: true
+                            smooth: true
+                            mipmap: true
+                            sourceSize.width: 24
+                            sourceSize.height: 24
+                            visible: source !== "" && status === Image.Ready
+                        }
+
+                        DankIcon {
+                            anchors.centerIn: parent
+                            name: modelData.icon || "hard_drive"
+                            size: 14
+                            color: modelData.mounted ? Theme.primary : Theme.surfaceVariantText
+                            visible: !driveThemeIcon.visible
+                        }
                     }
 
                     // Free / total size — right side (red when less than 1 GB free)

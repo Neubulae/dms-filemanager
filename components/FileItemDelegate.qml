@@ -50,6 +50,11 @@ Item {
         && delegate.dmsFileManager.copiedFilePaths.indexOf(filePath) !== -1
     readonly property bool _isCopy: delegate.dmsFileManager && !delegate.dmsFileManager.cutMode
         && delegate.dmsFileManager.copiedFilePaths.indexOf(filePath) !== -1
+    readonly property string _themeIconSource: (delegate.dmsFileManager && delegate.dmsFileManager.useSystemIconTheme && !delegate.isStack)
+        ? delegate.dmsFileManager.resolveFileThemeIcon(
+            delegate.fileName, delegate.fileIsDir, delegate.filePath,
+            delegate.isStack, delegate.dmsFileManager._iconThemeKey)
+        : ""
 
     // Colors matching Theme.primary / Theme.surfaceText (hardcoded since Theme not available)
     readonly property color _primary:     Qt.rgba(0.39, 0.59, 1.0, 1.0)
@@ -146,6 +151,8 @@ Item {
                     isDir: delegate.fileIsDir; appIcon: delegate.appIcon
                     iconName: delegate.iconName; iconColor: delegate.iconColor
                     itemType: delegate.itemType
+                    isStack: delegate.isStack
+                    themeIconSource: delegate._themeIconSource
                     sizeScale: delegate.dmsFileManager ? delegate.dmsFileManager.sizeScale : 1
                     hover: ma.containsMouse
                 }
@@ -209,6 +216,8 @@ Item {
                 isDir: delegate.fileIsDir; appIcon: delegate.appIcon
                 iconName: delegate.iconName; iconColor: delegate.iconColor
                 itemType: delegate.itemType
+                isStack: delegate.isStack
+                themeIconSource: delegate._themeIconSource
                 sizeScale: delegate.dmsFileManager ? delegate.dmsFileManager.sizeScale : 1
                 hover: ma.containsMouse
             }

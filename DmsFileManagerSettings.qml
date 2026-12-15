@@ -34,7 +34,7 @@ PluginSettings {
         SectionTitle { 
             text: i18n("Appearance")
             icon: "palette" 
-            showReset: backgroundOpacity.isDirty || borderOpacity.isDirty || folderDropdownOpacity.isDirty || popupColor.isDirty || sidebarColor.isDirty || cellSize.isDirty || viewMode.isDirty || headerPosition.isDirty || showHeader.isDirty || showHidden.isDirty || emptyColor.isDirty || folderColor.isDirty
+            showReset: backgroundOpacity.isDirty || borderOpacity.isDirty || folderDropdownOpacity.isDirty || popupColor.isDirty || sidebarColor.isDirty || cellSize.isDirty || viewMode.isDirty || headerPosition.isDirty || showHeader.isDirty || showSidebar.isDirty || useSystemIconTheme.isDirty || showHidden.isDirty || emptyColor.isDirty || folderColor.isDirty
             onResetClicked: {
                 backgroundOpacity.resetToDefault();
                 borderOpacity.resetToDefault();
@@ -45,6 +45,8 @@ PluginSettings {
                 viewMode.resetToDefault();
                 headerPosition.resetToDefault();
                 showHeader.resetToDefault();
+                showSidebar.resetToDefault();
+                useSystemIconTheme.resetToDefault();
                 showHidden.resetToDefault();
                 emptyColor.resetToDefault();
                 folderColor.resetToDefault();
@@ -269,6 +271,7 @@ PluginSettings {
             label: i18n("View Mode")
             options: [
                 { label: i18n("Grid View"), value: "grid" },
+                { label: i18n("Column Grid"), value: "grid_vertical" },
                 { label: i18n("List View"), value: "list" },
                 { label: i18n("Compact View"), value: "compact" }
             ]
@@ -297,6 +300,26 @@ PluginSettings {
             id: showHeader
             settingKey: "showHeader"
             label: i18n("Show Folder Header")
+            defaultValue: true
+        }
+
+        Separator {}
+
+        ToggleSettingPlus {
+            id: showSidebar
+            settingKey: "showSidebar"
+            label: i18n("Show SideBar")
+            description: i18n("Show the left navigation sidebar column.")
+            defaultValue: true
+        }
+
+        Separator {}
+
+        ToggleSettingPlus {
+            id: useSystemIconTheme
+            settingKey: "useSystemIconTheme"
+            label: i18n("Use System Icon Theme")
+            description: i18n("Use icons from the system icon theme for files, folders, and sidebar entries.")
             defaultValue: true
         }
 

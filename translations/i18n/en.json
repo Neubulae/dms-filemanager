@@ -188,5 +188,12 @@
   "Idle Time": "Idle Time",
   "Choose Folder": "Choose Folder",
   "Image Folder": "Image Folder",
-  "Use This Folder": "Use This Folder"
+  "Use This Folder": "Use This Folder",
+  "Column Grid": "Column Grid",
+  "SideBar": "SideBar",
+  "Show SideBar": "Show SideBar",
+  "Show the left navigation sidebar column.": "Show the left navigation sidebar column.",
+  "System Icons": "System Icons",
+  "Use System Icon Theme": "Use System Icon Theme",
+  "Use icons from the system icon theme for files, folders, and sidebar entries.": "Use icons from the system icon theme for files, folders, and sidebar entries."
 }
