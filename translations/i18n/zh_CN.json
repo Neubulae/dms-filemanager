@@ -209,5 +209,9 @@
   "Follow System Border Opacity": "边框不透明度跟随系统",
   "Match DMS system border style and opacity instead of using a custom value.": "跟随 DMS 系统边框样式与不透明度，而非使用自定义值。",
   "Follow System SideBar Opacity": "侧边栏不透明度跟随系统",
-  "Match DMS system popup opacity instead of using a custom value.": "跟随 DMS 系统弹出层不透明度，而非使用自定义值。"
+  "Match DMS system popup opacity instead of using a custom value.": "跟随 DMS 系统弹出层不透明度，而非使用自定义值。",
+  "Paste": "粘贴",
+  "Paste as Link": "粘贴为链接",
+  "Linking": "正在创建链接",
+  "Failed to update bookmarks": "更新书签失败"
 }

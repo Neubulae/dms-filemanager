@@ -203,5 +203,9 @@
   "Follow System Border Opacity": "Follow System Border Opacity",
   "Match DMS system border style and opacity instead of using a custom value.": "Match DMS system border style and opacity instead of using a custom value.",
   "Follow System SideBar Opacity": "Follow System SideBar Opacity",
-  "Match DMS system popup opacity instead of using a custom value.": "Match DMS system popup opacity instead of using a custom value."
+  "Match DMS system popup opacity instead of using a custom value.": "Match DMS system popup opacity instead of using a custom value.",
+  "Paste": "Paste",
+  "Paste as Link": "Paste as Link",
+  "Linking": "Linking",
+  "Failed to update bookmarks": "Failed to update bookmarks"
 }

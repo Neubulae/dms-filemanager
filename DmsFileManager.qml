@@ -12,6 +12,7 @@ import qs.Common as DmsCommon
 import qs.Widgets
 import qs.Services
 import qs.Modules.Plugins
+import qs.Modals.Common
 import QtQuick.Dialogs
 import QtMultimedia
 import "./dms-common"
@@ -151,6 +152,7 @@ DesktopPluginComponent {
         if (settingsDropdown.visible) settingsDropdown.close();
         if (quickMenu.opened) quickMenu.hide();
         if (trashActionPopup.opened) trashActionPopup.hide();
+        if (blankContextMenu.opened) blankContextMenu.hide();
         // Overwrite dialog has no outside-close policy of its own; dismissing
         // it on focus loss also discards the pending paste ops.
         if (overwriteDialog.opened) { overwriteDialog.close(); root._pastePendingOps = []; root._pasteOverwriteAll = false; }
@@ -158,7 +160,7 @@ DesktopPluginComponent {
         if (!root._sidebarDocked && folderDropdown.opened) folderDropdown.close();
         if (emptyTrashConfirm.visible) emptyTrashConfirm.close();
         if (driveListPopup.visible) driveListPopup.close();
-        if (createDropdown.visible) createDropdown.close();
+        if (createDropdown.opened) createDropdown.hide();
         if (sortByDropdown.visible) sortByDropdown.close();
         if (filterDropdown.visible) filterDropdown.close();
         if (previewPopup.visible) previewPopup.close();
@@ -319,8 +321,6 @@ DesktopPluginComponent {
     property bool _slideshowPending: false
     // True while the idle slideshow is driving the normal preview popup.
     property bool _idlePreviewActive: false
-    property bool _idleWatcherUnavailable: false
-    property bool _idleWatcherReady: false
 
     // ── Startup location ──────────────────────────────────────────────────────
     // A file manager is most useful when it comes back to where you left it, so
@@ -514,27 +514,57 @@ DesktopPluginComponent {
         pluginService.savePluginData(pluginId, "favoritePaths", favs);
     }
 
+    function _gtkBookmarksPath() {
+        return root._cleanPath(Platform.StandardPaths.writableLocation(Platform.StandardPaths.HomeLocation).toString()) + "/.config/gtk-3.0/bookmarks";
+    }
+
+    FileView {
+        id: gtkBookmarksFile
+        preload: false
+        atomicWrites: true
+        onSaved: root.buildFolderDropdownModel()
+        onSaveFailed: ToastService.showToast(i18n("Failed to update bookmarks"), ToastService.levelError)
+    }
+
+    function _readGtkBookmarksLines() {
+        try {
+            const xhr = new XMLHttpRequest();
+            xhr.open("GET", "file://" + encodeURI(root._gtkBookmarksPath()), false);
+            xhr.send();
+            if (xhr.status === 0 || xhr.status === 200) {
+                const raw = xhr.responseText || "";
+                const out = [];
+                for (const line of raw.split(/\r?\n/)) {
+                    if (line.trim() !== "")
+                        out.push(line);
+                }
+                return out;
+            }
+        } catch (e) {}
+        return [];
+    }
+
     function removeBookmark(filePath) {
         // Remove from in-memory model immediately
-        var newModel = [];
-        for (var i = 0; i < root.folderDropdownModel.length; i++) {
-            var item = root.folderDropdownModel[i];
+        const newModel = [];
+        for (let i = 0; i < root.folderDropdownModel.length; i++) {
+            const item = root.folderDropdownModel[i];
             if (!(item.value === "bookmark" && item.path === filePath)) {
                 newModel.push(item);
             }
         }
         root.folderDropdownModel = newModel;
-        // Remove from GTK bookmarks file. Substring match preserves the old
-        // sed behaviour (lines may carry a label suffix) without breaking on
-        // "|" or quotes inside paths.
-        var bookFile = "/home/suruibin/.config/gtk-3.0/bookmarks";
-        var encoded = encodeURIComponent(filePath).replace(/%2F/g, "/");
-        Proc.runCommand("removeBookmark-" + Math.random(), ["python3", "-c",
-            "import sys;f,u=sys.argv[1:3];open(f,'w').write(''.join(l+chr(10) for l in open(f).read().splitlines() if u not in l))",
-            bookFile, encoded], function(out, code) {
-            if (code !== 0)
-                ToastService.showToast(i18n("Failed to remove bookmark"), ToastService.levelError);
+
+        const cleanTarget = root._cleanPath(filePath);
+        const encoded = encodeURIComponent(cleanTarget).replace(/%2F/g, "/");
+        const lines = root._readGtkBookmarksLines();
+        const kept = lines.filter(line => {
+            const uriPart = line.split(" ")[0];
+            return uriPart.indexOf(encoded) === -1 && line.indexOf(cleanTarget) === -1;
         });
+        gtkBookmarksFile.path = "";
+        gtkBookmarksFile.path = root._gtkBookmarksPath();
+        gtkBookmarksFile.setText(kept.length > 0 ? (kept.join("\n") + "\n") : "");
     }
 
     // Inline rename state: file path of the item currently renamed in place
@@ -549,7 +579,7 @@ DesktopPluginComponent {
     property var _pastePendingOps: []  // Array of {src, dest, isCut, conflict} pending user confirmation
     property bool _pasteOverwriteAll: false
 
-    // Paste progress (fed by paste.py stdout protocol: T/P/E/S lines)
+    // Paste progress & queue state (native QML + cp/mv/ln/wl-paste)
     property bool pasteActive: false
     property string pastePhase: "running"  // running | done | failed | cancelled
     property string pasteCurrentName: ""
@@ -558,10 +588,14 @@ DesktopPluginComponent {
     property int pasteOkCount: 0
     property int pasteFailCount: 0
     property bool _pasteHadJobs: false  // whether the last run actually transferred anything
+    property string _pasteAction: "copy" // copy | move | link
     property bool _pasteIsMove: false   // true when the current run moves (cut) instead of copies
-    property string _pasteLastError: ""  // error message from paste.py (E line)
-    property string _pasteStderr: ""     // stderr tail for crash diagnosis
+    property string _pasteLastError: ""  // last stderr error message from transfer worker
+    property string _pasteStderr: ""     // stderr tail for failure diagnosis
     property var _pasteErrors: []
+    property var _pasteQueue: []
+    property int _pasteIndex: 0
+    property bool _pasteImageMode: false
 
     function _syncToSystemClipboard() {
         if (root.copiedFilePaths.length === 0) return;
@@ -593,31 +627,7 @@ DesktopPluginComponent {
     }
     Shortcut {
         sequence: StandardKey.Paste
-        onActivated: {
-            if (root.copiedFilePaths.length > 0) {
-                var dest = root._cleanPath(root.targetFolderUrl);
-                var isCut = root.cutMode;
-                var ops = [];
-                for (var i = 0; i < root.copiedFilePaths.length; i++) {
-                    var src = root._cleanPath(root.copiedFilePaths[i]);
-                    var name = src.split("/").pop();
-                    var srcDir = src.substring(0, src.lastIndexOf("/"));
-                    var destPath = dest + "/" + name;
-                    if (srcDir === dest) {
-                        var base = name.replace(/\.[^.]+$/, "");
-                        var ext = name.substring(base.length);
-                        destPath = dest + "/" + base + " (copy)" + ext;
-                    }
-                    if (src === destPath) continue;
-                    ops.push({ src: src, dest: destPath, isCut: isCut, conflict: false });
-                }
-                if (ops.length === 0) return;
-                root._checkPasteConflicts(ops);
-            } else {
-                // No internally copied files — try reading from system clipboard
-                root.pasteFromClipboard();
-            }
-        }
+        onActivated: root.pasteFiles()
     }
     Shortcut {
         sequence: "Del"
@@ -657,13 +667,15 @@ DesktopPluginComponent {
                  && !headerSearchField.activeFocus
                  && !previewPopup.opened
                  && !renameDialog.opened
-                 && !createDialog.opened
+                 && !createModal.opened
+                 && !createDropdown.opened
                  && !createAppDialog.opened
                  && !createStackDialog.opened
                  && !overwriteDialog.opened
                  && !infoDialog.opened
                  && !quickMenu.opened
                  && !trashActionPopup.opened
+                 && !blankContextMenu.opened
                  && !settingsDropdown.opened
         onActivated: {
             if (root._previewBusy) {
@@ -975,6 +987,7 @@ DesktopPluginComponent {
         if (root.selectedFilePaths.indexOf(filePath) === -1)
             root.selectSingle(filePath);
         trashActionPopup.hide();
+        blankContextMenu.hide();
         quickMenu.currentPath = filePath;
         quickMenu.currentName = fileName;
         quickMenu.currentIsDir = fileIsDir;
@@ -986,9 +999,114 @@ DesktopPluginComponent {
         if (root.selectedFilePaths.indexOf(filePath) === -1)
             root.selectSingle(filePath);
         quickMenu.hide();
+        blankContextMenu.hide();
         trashActionPopup.currentPath = filePath;
         trashActionPopup.currentName = fileName;
         root._openOverlayMenu(trashActionPopup, x, y);
+    }
+
+    property int _clipProbeToken: 0
+
+    // Blank-space middle-click context menu (New Folder, New Document, Paste, Paste as Link)
+    function showBlankContextMenu(x, y) {
+        if (root.currentFolderKey === "trash")
+            return;
+        quickMenu.hide();
+        trashActionPopup.hide();
+        createDropdown.hide();
+        blankContextMenu._clipHasFiles = false;
+        blankContextMenu._clipHasImage = false;
+        root._openOverlayMenu(blankContextMenu, x, y);
+
+        const tok = ++root._clipProbeToken;
+        Proc.runCommand("clipProbe-" + tok, ["wl-paste", "--list-types"], function(out, code) {
+            if (tok !== root._clipProbeToken || !blankContextMenu.opened)
+                return;
+            if (code !== 0 || !out)
+                return;
+            const types = [];
+            for (const line of String(out).split(/\r?\n/)) {
+                const t = line.trim();
+                if (t)
+                    types.push(t);
+            }
+            blankContextMenu._clipHasImage = types.some(t => t.startsWith("image/"));
+            const hasFileMime = types.indexOf("x-special/gnome-copied-files") !== -1
+                || types.indexOf("text/uri-list") !== -1;
+            if (hasFileMime) {
+                blankContextMenu._clipHasFiles = true;
+                return;
+            }
+            const plainMime = types.indexOf("text/plain;charset=utf-8") !== -1
+                ? "text/plain;charset=utf-8"
+                : (types.indexOf("text/plain") !== -1 ? "text/plain" : "");
+            if (!plainMime)
+                return;
+            Proc.runCommand("clipPlainProbe-" + tok, ["wl-paste", "-t", plainMime], function(pOut, pCode) {
+                if (tok !== root._clipProbeToken || !blankContextMenu.opened)
+                    return;
+                if (pCode !== 0 || !pOut)
+                    return;
+                const lines = [];
+                for (const l of String(pOut).split(/\r?\n/)) {
+                    const tl = l.trim();
+                    if (tl)
+                        lines.push(tl);
+                }
+                if (lines.length > 0 && lines.every(l => l.startsWith("file://")))
+                    blankContextMenu._clipHasFiles = true;
+            });
+        });
+    }
+
+    function openCreateModal(isFolder) {
+        if (root.currentFolderKey === "trash")
+            return;
+        const folderMode = !!isFolder;
+        createModal.showWithOptions({
+            title: folderMode ? i18n("New Folder") : i18n("New Document"),
+            placeholder: folderMode ? i18n("Folder name...") : i18n("File name..."),
+            initialText: "",
+            confirmText: i18n("Create"),
+            cancelText: i18n("Cancel"),
+            onConfirm: function(rawName) {
+                root._createEntryInCurrentFolder(rawName, folderMode);
+            }
+        });
+    }
+
+    function _createEntryInCurrentFolder(rawName, isFolder) {
+        const name = String(rawName || "").trim();
+        if (!name || name === "." || name === "..")
+            return;
+        if (name.indexOf("/") !== -1) {
+            ToastService.showToast(i18n("Create failed"), ToastService.levelError);
+            return;
+        }
+        const dirClean = decodeURIComponent(root._cleanPath(root.targetFolderUrl)).replace(/\/+$/, "") || "/";
+        const targetPath = (dirClean === "/" ? "" : dirClean) + "/" + name;
+        const safePath = root._shellQuote(targetPath);
+        Proc.runCommand("createDedup-" + Math.random(), ["sh", "-c",
+            "path=" + safePath + ";\n" +
+            "isfolder=" + (isFolder ? "1" : "0") + ";\n" +
+            'if [ -e "$path" ]; then\n' +
+            '  dir="${path%/*}"; fn="${path##*/}";\n' +
+            '  base="${fn%.*}"; ext="${fn##*.}";\n' +
+            '  if [ "$ext" = "$fn" ] || [ -z "$base" ]; then\n' +
+            '    c=1; while [ -e "${dir}/${fn} ("$c")" ]; do c=$((c+1)); done;\n' +
+            '    path="${dir}/${fn} ("$c")";\n' +
+            '  else\n' +
+            '    c=1; while [ -e "${dir}/${base} ("$c").${ext}" ]; do c=$((c+1)); done;\n' +
+            '    path="${dir}/${base} ("$c").${ext}";\n' +
+            '  fi;\n' +
+            'fi;\n' +
+            'if [ "$isfolder" = "1" ]; then mkdir -p "$path"; else touch "$path"; fi'
+        ], function(out, code) {
+            if (code !== 0)
+                ToastService.showToast(i18n("Create failed"), ToastService.levelError);
+            else
+                root.refreshCurrentFolder();
+        });
     }
 
     // Quote an arbitrary string as a single-quoted POSIX shell word
@@ -996,26 +1114,46 @@ DesktopPluginComponent {
         return "'" + String(s).replace(/'/g, "'\\''") + "'";
     }
 
-    // Restore a file from trash back to its original location. trash.py
-    // resolves each entry's own .trashinfo, including per-volume trashes whose
-    // Path= is relative to the mount point.
+    function _findTrashEntry(cleanPath) {
+        const list = root._trashEntries || [];
+        for (let i = 0; i < list.length; i++) {
+            if (list[i] && list[i].path === cleanPath)
+                return list[i];
+        }
+        return null;
+    }
+
+    function _resolveTrashOriginalPath(entry, fallbackName) {
+        if (!entry || !entry.originalPath)
+            return fallbackName;
+        if (entry.originalPath.startsWith("/"))
+            return entry.originalPath;
+        const tRoot = String(entry.root || "");
+        const mount = tRoot.replace(/\/\.Trash(?:-\d+|\/\d+)$/, "");
+        return (mount === "" ? "" : mount) + "/" + entry.originalPath;
+    }
+
+    // Restore a file from trash back to its original location using native `dms trash restore`.
     function restoreFromTrash(filePath) {
-        var paths = root.selectedFilePaths.length > 0
+        const paths = root.selectedFilePaths.length > 0
             ? root.selectedFilePaths.slice()
             : [filePath];
         if (paths.indexOf(filePath) === -1)
             paths.push(filePath);
-        const scriptPath = decodeURIComponent(root._cleanPath(Qt.resolvedUrl("trash.py")));
-        for (var ri = 0; ri < paths.length; ri++) {
-            let p = paths[ri];
+        for (let ri = 0; ri < paths.length; ri++) {
+            const p = paths[ri];
             if (!p || p.startsWith("stack://")) continue;
-            let clean = root._cleanPath(p);
-            Proc.runCommand("restoreTrash-" + Math.random(), ["python3", scriptPath, "restore", clean],
+            const clean = root._cleanPath(p);
+            const entry = root._findTrashEntry(clean);
+            const itemName = entry ? entry.name : clean.split("/").pop();
+            const trashDir = entry ? entry.root : clean.replace(/\/files\/[^/]+$/, "");
+            const restoredDest = root._resolveTrashOriginalPath(entry, itemName);
+            Proc.runCommand("restoreTrash-" + Math.random(),
+                ["dms", "trash", "restore", itemName, "--trash-dir", trashDir],
                 function(out, code) {
-                    var line = String(out || "").trim();
-                    if (code === 0 && line.startsWith("OK:")) {
-                        ToastService.showToast(i18n("Restored to %1").arg(line.substring(3)), ToastService.levelInfo);
-                    } else if (line.startsWith("CONFLICT:")) {
+                    if (code === 0) {
+                        ToastService.showToast(i18n("Restored to %1").arg(restoredDest), ToastService.levelInfo);
+                    } else if (/exist|conflict/i.test(String(out || ""))) {
                         ToastService.showToast(i18n("Cannot restore — file already exists at original location"), ToastService.levelError);
                     } else {
                         ToastService.showToast(i18n("Cannot restore — trash info not found"), ToastService.levelError);
@@ -1025,19 +1163,25 @@ DesktopPluginComponent {
         }
     }
 
-    // Permanently delete files from trash
+    // Permanently delete files from trash (item + matching .trashinfo)
     function deleteFromTrashPermanently(filePath) {
-        var paths = root.selectedFilePaths.length > 0
+        const paths = root.selectedFilePaths.length > 0
             ? root.selectedFilePaths.slice()
             : [filePath];
         if (paths.indexOf(filePath) === -1)
             paths.push(filePath);
-        const scriptPath = decodeURIComponent(root._cleanPath(Qt.resolvedUrl("trash.py")));
-        for (var ri = 0; ri < paths.length; ri++) {
-            let p = paths[ri];
+        for (let ri = 0; ri < paths.length; ri++) {
+            const p = paths[ri];
             if (!p || p.startsWith("stack://")) continue;
-            let clean = root._cleanPath(p);
-            Proc.runCommand("permDelete-" + Math.random(), ["python3", scriptPath, "delete", clean],
+            const clean = root._cleanPath(p);
+            const entry = root._findTrashEntry(clean);
+            const infoPath = (entry && entry.infoPath)
+                ? entry.infoPath
+                : clean.replace(/\/files\/([^/]+)$/, "/info/$1.trashinfo");
+            const cmd = ["rm", "-rf", "--", clean];
+            if (infoPath && infoPath !== clean)
+                cmd.push(infoPath);
+            Proc.runCommand("permDelete-" + Math.random(), cmd,
                 function(out, code) {
                     if (code === 0) {
                         ToastService.showToast(i18n("Permanently deleted"), ToastService.levelInfo);
@@ -1265,106 +1409,318 @@ DesktopPluginComponent {
     }
 
     function addToGtkBookmarks(filePath) {
-        var cleanPath = root._cleanPath(String(filePath));
-        var uri = "file://" + cleanPath;
-        var name = cleanPath.split("/").pop();
-        var line = uri + " " + name;
-
-        var bookmarksFile = "\"$HOME/.config/gtk-3.0/bookmarks\"";
-
-        Proc.runCommand("addBookmark-" + Math.random(), ["sh", "-c",
-            "grep -qxF " + _shellQuote(line) + " " + bookmarksFile + " || echo " + _shellQuote(line) + " >> " + bookmarksFile],
-            function(out, code) {
+        const cleanPath = root._cleanPath(String(filePath));
+        const uri = "file://" + encodeURIComponent(cleanPath).replace(/%2F/g, "/");
+        const name = cleanPath.split("/").pop();
+        const entry = uri + " " + name;
+        const lines = root._readGtkBookmarksLines();
+        for (const line of lines) {
+            if (line === entry || line.split(" ")[0] === uri) {
                 root.buildFolderDropdownModel();
+                return;
+            }
+        }
+        lines.push(entry);
+        gtkBookmarksFile.path = "";
+        gtkBookmarksFile.path = root._gtkBookmarksPath();
+        gtkBookmarksFile.setText(lines.join("\n") + "\n");
+    }
+
+    function _decodeFileUri(rawLine) {
+        let s = String(rawLine || "").trim();
+        if (!s)
+            return "";
+        if (s.startsWith("file://"))
+            s = s.substring(7);
+        if (s.startsWith("localhost/"))
+            s = s.substring(9);
+        try {
+            s = decodeURIComponent(s);
+        } catch (e) {}
+        return s.startsWith("/") ? s : "";
+    }
+
+    function _buildTransferOps(paths, destDir, action) {
+        const destClean = decodeURIComponent(root._cleanPath(destDir)).replace(/\/+$/, "") || "/";
+        const act = action || "copy";
+        const ops = [];
+        for (let i = 0; i < paths.length; i++) {
+            const raw = String(paths[i] || "");
+            if (!raw || raw.startsWith("stack://"))
+                continue;
+            const src = decodeURIComponent(root._cleanPath(raw)).replace(/\/+$/, "");
+            if (!src)
+                continue;
+            const name = src.split("/").pop();
+            if (!name)
+                continue;
+            const srcDir = src.substring(0, src.lastIndexOf("/")) || "/";
+            let destPath = (destClean === "/" ? "" : destClean) + "/" + name;
+            if (srcDir === destClean) {
+                if (act === "move")
+                    continue;
+                const dotIdx = name.lastIndexOf(".");
+                const base = dotIdx > 0 ? name.substring(0, dotIdx) : name;
+                const ext = dotIdx > 0 ? name.substring(dotIdx) : "";
+                const suffix = act === "link" ? " (link)" : " (copy)";
+                destPath = (destClean === "/" ? "" : destClean) + "/" + base + suffix + ext;
+            }
+            if (act !== "link" && (destPath === src || destPath.startsWith(src + "/")))
+                continue;
+            ops.push({
+                src: src,
+                dest: destPath,
+                isCut: act === "move",
+                action: act,
+                conflict: false
             });
+        }
+        return ops;
     }
 
-    function pasteFromClipboard() {
-        // paste.py reads the system clipboard itself and streams progress
-        // lines on stdout, which pasteProc turns into the progress pill.
-        let pathStr = decodeURIComponent(root._cleanPath(root.targetFolderUrl));
-        _startPasteProcess([pathStr]);
+    function pasteFiles() {
+        if (root.currentFolderKey === "trash")
+            return;
+        if (root.copiedFilePaths.length > 0) {
+            const ops = root._buildTransferOps(
+                root.copiedFilePaths,
+                root.targetFolderUrl,
+                root.cutMode ? "move" : "copy"
+            );
+            if (ops.length > 0)
+                root._checkPasteConflicts(ops);
+        } else {
+            root.pasteFromClipboard(false);
+        }
     }
 
-    function dropFiles(urls) {
-        // Copy files dragged in from external windows into the current folder.
-        let fileUris = urls.map(u => String(u)).filter(u => u.startsWith("file://"));
-        if (fileUris.length === 0) return;
-
-        let pathStr = decodeURIComponent(root._cleanPath(root.targetFolderUrl));
-        _startPasteProcess(["--drop", pathStr].concat(fileUris));
+    function pasteAsLink() {
+        if (root.currentFolderKey === "trash")
+            return;
+        if (root.copiedFilePaths.length > 0) {
+            const ops = root._buildTransferOps(
+                root.copiedFilePaths,
+                root.targetFolderUrl,
+                "link"
+            );
+            if (ops.length > 0)
+                root._checkPasteConflicts(ops);
+        } else {
+            root.pasteFromClipboard(true);
+        }
     }
 
-    function _startPasteProcess(args) {
+    function pasteFromClipboard(asLink) {
         if (root.pasteActive) {
             ToastService.showToast(i18n("Paste in progress"), ToastService.levelInfo);
             return;
         }
-        let scriptPath = decodeURIComponent(root._cleanPath(Qt.resolvedUrl("paste.py")));
+        const linkMode = !!asLink;
+        const targetDir = decodeURIComponent(root._cleanPath(root.targetFolderUrl)).replace(/\/+$/, "") || "/";
+        Proc.runCommand("clipTypes-" + Math.random(), ["wl-paste", "--list-types"], function(out, code) {
+            if (code !== 0 || !out)
+                return;
+            const types = [];
+            for (const line of String(out).split(/\r?\n/)) {
+                const t = line.trim();
+                if (t)
+                    types.push(t);
+            }
+            if (types.length === 0)
+                return;
+
+            if (!linkMode) {
+                let imgType = "";
+                for (const t of types) {
+                    if (t.startsWith("image/")) {
+                        imgType = t;
+                        break;
+                    }
+                }
+                if (imgType !== "") {
+                    const now = new Date();
+                    const pad2 = n => (n < 10 ? "0" + n : "" + n);
+                    const ts = now.getFullYear()
+                        + pad2(now.getMonth() + 1)
+                        + pad2(now.getDate())
+                        + "_"
+                        + pad2(now.getHours())
+                        + pad2(now.getMinutes())
+                        + pad2(now.getSeconds());
+                    let ext = "png";
+                    if (imgType.indexOf("jpeg") !== -1 || imgType.indexOf("jpg") !== -1)
+                        ext = "jpg";
+                    else if (imgType.indexOf("webp") !== -1)
+                        ext = "webp";
+                    const filename = "Clipboard_" + ts + "." + ext;
+                    const destPath = (targetDir === "/" ? "" : targetDir) + "/" + filename;
+
+                    root._pasteImageMode = true;
+                    root._pasteAction = "copy";
+                    root._pasteIsMove = false;
+                    root._pasteQueue = [];
+                    root._pasteIndex = 0;
+                    root.pasteActive = true;
+                    root.pastePhase = "running";
+                    root.pasteCurrentName = filename;
+                    root.pasteDone = 0;
+                    root.pasteTotal = 1;
+                    root.pasteOkCount = 0;
+                    root.pasteFailCount = 0;
+                    root._pasteHadJobs = true;
+                    root._pasteLastError = "";
+                    root._pasteStderr = "";
+                    root._pasteErrors = [];
+                    pasteProc.command = ["sh", "-c", 'wl-paste -t "$1" > "$2"', "_", imgType, destPath];
+                    pasteProc.running = true;
+                    return;
+                }
+            }
+
+            let mime = "";
+            if (types.indexOf("x-special/gnome-copied-files") !== -1)
+                mime = "x-special/gnome-copied-files";
+            else if (types.indexOf("text/uri-list") !== -1)
+                mime = "text/uri-list";
+            else if (types.indexOf("text/plain;charset=utf-8") !== -1)
+                mime = "text/plain;charset=utf-8";
+            else if (types.indexOf("text/plain") !== -1)
+                mime = "text/plain";
+            if (!mime)
+                return;
+
+            const isPlain = mime.startsWith("text/plain");
+            Proc.runCommand("clipRead-" + Math.random(), ["wl-paste", "-t", mime], function(clipOut, clipCode) {
+                if (clipCode !== 0 || !clipOut || !String(clipOut).trim())
+                    return;
+                const lines = [];
+                for (const l of String(clipOut).split(/\r?\n/)) {
+                    const tl = l.trim();
+                    if (tl)
+                        lines.push(tl);
+                }
+                if (lines.length === 0)
+                    return;
+                if (isPlain && !lines.every(l => l.startsWith("file://")))
+                    return;
+
+                let clipAction = "copy";
+                if (lines[0] === "copy" || lines[0] === "cut") {
+                    clipAction = lines[0] === "cut" ? "move" : "copy";
+                    lines.shift();
+                }
+                const action = linkMode ? "link" : clipAction;
+                const paths = [];
+                for (const l of lines) {
+                    const p = root._decodeFileUri(l);
+                    if (p)
+                        paths.push(p);
+                }
+                if (paths.length === 0)
+                    return;
+                const ops = root._buildTransferOps(paths, targetDir, action);
+                if (ops.length > 0)
+                    root._checkPasteConflicts(ops);
+            });
+        });
+    }
+
+    function dropFiles(urls) {
+        if (root.currentFolderKey === "trash")
+            return;
+        const paths = [];
+        for (const u of urls) {
+            const str = String(u || "").trim();
+            if (!str.startsWith("file://"))
+                continue;
+            const p = root._decodeFileUri(str);
+            if (p)
+                paths.push(p);
+        }
+        if (paths.length === 0)
+            return;
+        const ops = root._buildTransferOps(paths, root.targetFolderUrl, "copy");
+        if (ops.length > 0)
+            root._checkPasteConflicts(ops);
+    }
+
+    function _startTransferJobs(jobs) {
+        if (root.pasteActive) {
+            ToastService.showToast(i18n("Paste in progress"), ToastService.levelInfo);
+            return;
+        }
+        if (!jobs || jobs.length === 0)
+            return;
+        root._pasteImageMode = false;
+        root._pasteAction = jobs[0].action || "copy";
+        root._pasteIsMove = root._pasteAction === "move";
         root.pasteActive = true;
         root.pastePhase = "running";
         root.pasteCurrentName = "";
         root.pasteDone = 0;
-        root.pasteTotal = 0;
+        root.pasteTotal = jobs.length;
         root.pasteOkCount = 0;
         root.pasteFailCount = 0;
-        root._pasteHadJobs = false;
-        root._pasteIsMove = false;
+        root._pasteHadJobs = true;
         root._pasteLastError = "";
         root._pasteStderr = "";
         root._pasteErrors = [];
-        pasteProc.command = [scriptPath].concat(args);
+        root._pasteQueue = jobs;
+        root._pasteIndex = 0;
+        root._runNextPasteJob();
+    }
+
+    function _runNextPasteJob() {
+        if (root.pastePhase === "cancelled" || root._pasteIndex >= root._pasteQueue.length) {
+            root._pasteQueue = [];
+            root._finishPaste(0);
+            return;
+        }
+        const job = root._pasteQueue[root._pasteIndex];
+        root.pasteCurrentName = job.src.split("/").pop() || job.src;
+        root._pasteStderr = "";
+        if (job.action === "move")
+            pasteProc.command = ["mv", "-T", "--", job.src, job.dest];
+        else if (job.action === "link")
+            pasteProc.command = ["ln", "-sfnT", "--", job.src, job.dest];
+        else
+            pasteProc.command = ["cp", "-aT", "--", job.src, job.dest];
         pasteProc.running = true;
     }
 
-    function _handlePasteProgress(line) {
-        var parts = String(line).split("\t");
-        if (parts[0] === "A") {
-            root._pasteIsMove = parts[1] === "move";
-        } else if (parts[0] === "T") {
-            root.pasteTotal = Number(parts[1]) || 0;
-            root._pasteHadJobs = root.pasteTotal > 0;
-        } else if (parts[0] === "P") {
-            root.pasteDone = Number(parts[1]) || 0;
-            if (parts.length > 2) root.pasteTotal = Number(parts[2]) || root.pasteTotal;
-            root.pasteCurrentName = parts.length > 3 ? parts[3] : "";
-        } else if (parts[0] === "E") {
-            root._pasteErrors.push(parts.length > 1 ? parts[1] : "?");
-            if (parts.length > 2) root._pasteLastError = parts[2];
-        } else if (parts[0] === "S") {
-            root.pasteOkCount = Number(parts[1]) || 0;
-            root.pasteFailCount = Number(parts[2]) || 0;
-            root._pasteHadJobs = root._pasteHadJobs || root.pasteOkCount > 0 || root.pasteFailCount > 0;
-        }
-    }
-
     function cancelPaste() {
+        root._pasteQueue = [];
         if (pasteProc.running) {
             root.pastePhase = "cancelled";
             pasteProc.running = false;
+        } else if (root.pasteActive) {
+            root.pastePhase = "cancelled";
+            root._finishPaste(0);
         }
     }
 
     function _executePaste(ops, overwrite) {
-        var args = ["--ops"];
-        var any = false;
-        for (var i = 0; i < ops.length; i++) {
-            var op = ops[i];
-            if (!overwrite && op.conflict) continue;
-            args.push(op.isCut ? "move" : "copy");
-            args.push(op.src);
-            args.push(op.dest);
-            any = true;
+        const jobs = [];
+        for (let i = 0; i < ops.length; i++) {
+            const op = ops[i];
+            if (!overwrite && op.conflict)
+                continue;
+            jobs.push({
+                src: op.src,
+                dest: op.dest,
+                action: op.action || (op.isCut ? "move" : "copy")
+            });
         }
         root.copiedFilePaths = [];
         root.cutMode = false;
         root._pastePendingOps = [];
         root._pasteOverwriteAll = false;
-        if (any) _startPasteProcess(args);
+        if (jobs.length > 0)
+            root._startTransferJobs(jobs);
     }
 
     function _finishPaste(exitCode) {
-        // Called when pasteProc exits. Refresh and show the outcome briefly.
+        // Called when transfer queue completes (or image paste exits).
         var crashed = typeof exitCode === "number" && exitCode !== 0 && root.pastePhase !== "cancelled";
         var phase = root.pastePhase === "cancelled" ? "cancelled"
             : (root.pasteFailCount > 0 || crashed ? "failed" : "done");
@@ -1388,7 +1744,7 @@ DesktopPluginComponent {
 
     function _checkPasteConflicts(ops) {
         var checks = ops.map(function(o) {
-            return "test -e " + _shellQuote(o.dest) + " && echo 1 || echo 0";
+            return "(test -e " + _shellQuote(o.dest) + " || test -L " + _shellQuote(o.dest) + ") && echo 1 || echo 0";
         }).join("; ");
         Proc.runCommand("pasteCheck-" + Math.random(), ["sh", "-c", checks], function(out, code) {
             if (code !== 0 || !out) {
@@ -3521,7 +3877,14 @@ DesktopPluginComponent {
                         height: 20
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: createDropdown.open()
+                        onClicked: mouse => {
+                            if (createDropdown.opened) { createDropdown.hide(); return; }
+                            quickMenu.hide();
+                            trashActionPopup.hide();
+                            blankContextMenu.hide();
+                            const gp = mapToItem(root, mouse.x, mouse.y);
+                            root._openOverlayMenu(createDropdown, gp.x, gp.y);
+                        }
 
                         DankIcon {
                             anchors.centerIn: parent
@@ -4696,7 +5059,7 @@ DesktopPluginComponent {
                     }
                 }
 
-                // Background area for middle-click on empty space → new file dialog
+                // Background area for middle-click on empty space → blank context menu
                 MouseArea {
                     anchors.fill: parent
                     acceptedButtons: Qt.LeftButton | Qt.MiddleButton
@@ -4707,7 +5070,10 @@ DesktopPluginComponent {
                         } else if (root.renamingFilePath !== "") {
                             root.endInlineRename();
                         } else if (mouse.button === Qt.MiddleButton) {
-                            createDialog.showFor(false);
+                            if (root.currentFolderKey !== "trash") {
+                                const gp = mapToItem(root, mouse.x, mouse.y);
+                                root.showBlankContextMenu(gp.x, gp.y);
+                            }
                         } else if (mouse.button === Qt.LeftButton && root.selectedFilePaths.length > 0) {
                             root.clearSelection();
                         }
@@ -4898,11 +5264,12 @@ DesktopPluginComponent {
                     if (overwriteDialog.opened) { overwriteDialog.close(); root._pastePendingOps = []; root._pasteOverwriteAll = false; }
                     else if (renameDialog.opened) renameDialog.close();
                 else if (infoDialog.opened) infoDialog.close();
-                else if (createDialog.opened) createDialog.close();
+                else if (createModal.opened) createModal.close();
                 else if (createAppDialog.opened) createAppDialog.close();
                 else if (createStackDialog.opened) createStackDialog.close();
                 else if (quickMenu.opened) quickMenu.close();
                 else if (trashActionPopup.opened) trashActionPopup.close();
+                else if (blankContextMenu.opened) blankContextMenu.close();
                 else if (createDropdown.opened) createDropdown.close();
                 else if (sortByDropdown.opened) sortByDropdown.close();
                 else if (filterDropdown.opened) filterDropdown.close();
@@ -5205,6 +5572,57 @@ DesktopPluginComponent {
         }
     }
 
+    // Blank-Space Context Menu on Middle Click (DMS Wayland overlay, aligned with dux-files top 4 actions)
+    DContextMenu {
+        id: blankContextMenu
+
+        property bool _clipHasFiles: false
+        property bool _clipHasImage: false
+        readonly property bool canPaste: root.currentFolderKey !== "trash"
+            && (root.copiedFilePaths.length > 0 || _clipHasFiles || _clipHasImage)
+        readonly property bool canPasteLink: root.currentFolderKey !== "trash"
+            && (root.copiedFilePaths.length > 0 || _clipHasFiles)
+        readonly property bool opened: openState
+
+        function close() { hide(); }
+
+        layerNamespace: "dms:filemanager-context-menu"
+        keyboardNavigable: true
+        minMenuWidth: 204
+
+        menuItems: {
+            void root._i18nToken;
+            return [
+                {
+                    type: "item",
+                    icon: "create_new_folder",
+                    text: i18n("New Folder"),
+                    action: function() { root.openCreateModal(true); }
+                },
+                {
+                    type: "item",
+                    icon: "note_add",
+                    text: i18n("New Document"),
+                    action: function() { root.openCreateModal(false); }
+                },
+                {
+                    type: "item",
+                    icon: "content_paste",
+                    text: i18n("Paste"),
+                    enabled: blankContextMenu.canPaste,
+                    action: function() { root.pasteFiles(); }
+                },
+                {
+                    type: "item",
+                    icon: "add_link",
+                    text: i18n("Paste as Link"),
+                    enabled: blankContextMenu.canPasteLink,
+                    action: function() { root.pasteAsLink(); }
+                }
+            ];
+        }
+    }
+
     // Rename Dialog
     DmsFileManagerRenameDialog {
         id: renameDialog
@@ -5333,12 +5751,11 @@ DesktopPluginComponent {
         }
     }
 
-    // Create Folder/File Dialog
-    DmsFileManagerCreateDialog {
-        id: createDialog
-        targetFolderUrl: root.targetFolderUrl
-        pluginLanguage: root.pluginLanguage
-        popupColor: root.popupColor
+    // Create Folder / Document Modal (DMS native InputModal)
+    InputModal {
+        id: createModal
+        targetScreen: root.screen
+        readonly property bool opened: shouldBeVisible
     }
 
     // Create App Dialog
@@ -5865,7 +6282,7 @@ DesktopPluginComponent {
                         onClicked: {
                             root.showInlineToast(i18n("Emptying trash…"), false);
                             Proc.runCommand("emptyTrash-" + Math.random(),
-                                ["python3", decodeURIComponent(root._cleanPath(Qt.resolvedUrl("trash.py"))), "empty"],
+                                ["dms", "trash", "empty"],
                                 (out, code) => {
                                 if (code !== 0)
                                     root.showInlineToast(i18n("Failed to empty trash") + (out && out.trim() ? ": " + out.trim() : ""), true);
@@ -6261,86 +6678,39 @@ DesktopPluginComponent {
         }
     }
 
-    // Create Dropdown Popup
-    Popup {
+    // Create Dropdown Menu (DMS Wayland overlay)
+    DContextMenu {
         id: createDropdown
-        parent: createBtn
-        width: 140
-        height: createDropdownColumn.implicitHeight + Theme.spacingS * 2
-        padding: 0
-        modal: true
-        dim: false
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-        x: createBtn.width - createDropdown.width
-        y: root.headerPosition === "bottom" ? -height - 4 : createBtn.height + 4
 
-        background: Rectangle {
-            color: "transparent"
-        }
+        readonly property bool opened: openState
+        function close() { hide(); }
 
-        contentItem: Rectangle {
-            color: root.popupColor !== "" ? root.popupColor : Theme.surfaceContainer
-            radius: Theme.cornerRadius
-            border.color: Theme.withAlpha(Theme.outline, 0.15)
-            border.width: 1
+        layerNamespace: "dms:filemanager-context-menu"
+        keyboardNavigable: true
+        minMenuWidth: 180
 
-            Column {
-                id: createDropdownColumn
-                anchors.fill: parent
-                anchors.margins: Theme.spacingS
-                spacing: 2
-
-                        Repeater {
-                            model: root._createNewOptions
-
-                    delegate: Rectangle {
-                        width: parent.width
-                        height: 28
-                        radius: Theme.cornerRadius - 2
-                        color: createDropdownItemArea.containsMouse 
-                            ? Theme.withAlpha(Theme.primary, 0.15) 
-                            : "transparent"
-
-                        Row {
-                            anchors.left: parent.left
-                            anchors.leftMargin: Theme.spacingS
-                            anchors.right: parent.right
-                            anchors.rightMargin: Theme.spacingS
-                            anchors.verticalCenter: parent.verticalCenter
-                            spacing: Theme.spacingS
-
-                            DankIcon {
-                                name: modelData.icon
-                                size: 14
-                                color: Theme.surfaceText
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-
-                            StyledText {
-                                text: modelData.label
-                                font.pixelSize: Theme.fontSizeSmall
-                                color: Theme.surfaceText
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-                        }
-
-                        MouseArea {
-                            id: createDropdownItemArea
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                createDropdown.close();
-                                if (modelData.value === "app") {
-                                    createAppDialog.show();
-                                } else {
-                                    createDialog.showFor(modelData.value === "folder");
-                                }
-                            }
-                        }
-                    }
+        menuItems: {
+            void root._i18nToken;
+            return [
+                {
+                    type: "item",
+                    icon: "create_new_folder",
+                    text: i18n("New Folder"),
+                    action: function() { root.openCreateModal(true); }
+                },
+                {
+                    type: "item",
+                    icon: "note_add",
+                    text: i18n("New Document"),
+                    action: function() { root.openCreateModal(false); }
+                },
+                {
+                    type: "item",
+                    icon: "add_to_home_screen",
+                    text: i18n("New App"),
+                    action: function() { createAppDialog.show(); }
                 }
-            }
+            ];
         }
     }
 
@@ -6678,107 +7048,155 @@ DesktopPluginComponent {
         }
     }
 
-    // gvfs mounts (MTP phones / cameras / network) — queried through GIO so we
-    // get the real mount point, friendly name and icon. lsblk cannot see them.
+    // gvfs mounts (MTP phones / cameras / network) — queried through native `gio` CLI
+    // so we get the real FUSE mount point and friendly name without lsblk or python3.
+    property var _gvfsAutoMountAttempted: ({})
+    property var _gvfsPendingMounts: []
+
     Process {
         id: gvfsMountProc
-        command: ["python3", "-c",
-            "import json\n" +
-            "out = []\n" +
-            "try:\n" +
-            "    import gi\n" +
-            "    gi.require_version('Gio', '2.0')\n" +
-            "    from gi.repository import Gio, GLib\n" +
-            "    vm = Gio.VolumeMonitor.get()\n" +
-            "    mounted = set()\n" +
-            "    for m in vm.get_mounts():\n" +
-            "        try:\n" +
-            "            r = m.get_root()\n" +
-            "            if r: mounted.add(r.get_uri() or '')\n" +
-            "        except Exception:\n" +
-            "            pass\n" +
-            "    targets = []\n" +
-            "    vnames = {}\n" +
-            "    for v in vm.get_volumes():\n" +
-            "        try:\n" +
-            "            ar = v.get_activation_root()\n" +
-            "            if not ar: continue\n" +
-            "            u = ar.get_uri() or ''\n" +
-            "            vnames[u] = v.get_name() or ''\n" +
-            "            if u.split(':')[0] in ('mtp', 'afc', 'gphoto2') and u not in mounted and v.can_mount():\n" +
-            "                targets.append(v)\n" +
-            "        except Exception:\n" +
-            "            pass\n" +
-            "    if targets:\n" +
-            "        loop = GLib.MainLoop()\n" +
-            "        pending = list(targets)\n" +
-            "        def step():\n" +
-            "            if not pending:\n" +
-            "                loop.quit()\n" +
-            "                return\n" +
-            "            v = pending.pop(0)\n" +
-            "            def cb(vol, res, data):\n" +
-            "                try:\n" +
-            "                    vol.mount_finish(res)\n" +
-            "                except Exception:\n" +
-            "                    pass\n" +
-            "                step()\n" +
-            "            try:\n" +
-            "                v.mount(Gio.MountMountFlags.NONE, None, None, cb, None)\n" +
-            "            except Exception:\n" +
-            "                step()\n" +
-            "        step()\n" +
-            "        GLib.timeout_add_seconds(12, loop.quit)\n" +
-            "        loop.run()\n" +
-            "    seen = {}\n" +
-            "    for m in vm.get_mounts():\n" +
-            "        try:\n" +
-            "            r = m.get_root()\n" +
-            "            if r is None: continue\n" +
-            "            p = r.get_path(); u = r.get_uri() or ''\n" +
-            "            if not p or u.startswith('file://'): continue\n" +
-            "            i = m.get_icon()\n" +
-            "            nm = m.get_name() or ''\n" +
-            "            if nm.lower() in ('mtp', 'afc', 'gphoto2') and vnames.get(u):\n" +
-            "                nm = vnames[u]\n" +
-            "            e = {'name': nm, 'path': p, 'uri': u,\n" +
-            "                 'icon': i.to_string() if i else ''}\n" +
-            "            if p not in seen:\n" +
-            "                seen[p] = e\n" +
-            "            elif (seen[p]['name'] or '').lower() in ('mtp', 'afc', 'gphoto2') and nm.lower() not in ('mtp', 'afc', 'gphoto2'):\n" +
-            "                seen[p] = e\n" +
-            "        except Exception:\n" +
-            "            pass\n" +
-            "    out = list(seen.values())\n" +
-            "except Exception:\n" +
-            "    pass\n" +
-            "print(json.dumps(out))\n"
-        ]
+        command: ["env", "LC_ALL=C", "gio", "mount", "-li"]
         stdout: StdioCollector { id: gvfsOut }
         onExited: function(exitCode) {
             if (exitCode !== 0) return;
-            var arr;
-            try { arr = JSON.parse(gvfsOut.text || "[]"); } catch (e) { return; }
-            var list = [];
-            for (var i = 0; i < arr.length; i++) {
-                var m = arr[i] || {};
-                if (!m.path) continue;
-                var scheme = String(m.uri).split(":")[0];
-                var icon = "drive";
+            const vols = [];
+            const mounts = [];
+            let curVol = null;
+            let curMnt = null;
+            const lines = String(gvfsOut.text || "").split("\n");
+            for (const line of lines) {
+                const indent = line.search(/\S/);
+                if (indent < 0) continue;
+                if (/^\s*Drive\(\d+\):/.test(line)) {
+                    curVol = null;
+                    curMnt = null;
+                    continue;
+                }
+                const vm = line.match(/^\s*Volume\(\d+\):\s*(.+)$/);
+                if (vm) {
+                    curVol = { indent: indent, name: vm[1].trim(), uri: "", canMount: false, hasMount: false };
+                    vols.push(curVol);
+                    curMnt = null;
+                    continue;
+                }
+                const mm = line.match(/^\s*Mount\(\d+\):\s*(.+?)\s*->\s*(\S+)\s*$/);
+                if (mm) {
+                    if (curVol && indent > curVol.indent)
+                        curVol.hasMount = true;
+                    else
+                        curVol = null;
+                    curMnt = { indent: indent, name: mm[1].trim(), uri: mm[2].trim() };
+                    mounts.push(curMnt);
+                    continue;
+                }
+                if (curMnt && indent > curMnt.indent) {
+                    const dl = line.match(/^\s*default_location=(\S+)/);
+                    if (dl) curMnt.uri = dl[1].trim();
+                } else if (curVol && indent > curVol.indent) {
+                    curMnt = null;
+                    const ar = line.match(/^\s*activation_root=(\S+)/);
+                    if (ar) curVol.uri = ar[1].trim();
+                    if (/^\s*can_mount=1\b/.test(line)) curVol.canMount = true;
+                }
+            }
+
+            const vnames = ({});
+            for (const vol of vols) {
+                if (!vol.uri) continue;
+                vnames[vol.uri] = vol.name || "";
+                const vScheme = vol.uri.split(":")[0];
+                if (!vol.hasMount && vol.canMount && (vScheme === "mtp" || vScheme === "afc" || vScheme === "gphoto2")) {
+                    if (!root._gvfsAutoMountAttempted[vol.uri]) {
+                        root._gvfsAutoMountAttempted[vol.uri] = true;
+                        Proc.runCommand("gvfsMount-" + Math.random(), ["gio", "mount", vol.uri], function() {
+                            if (!gvfsMountProc.running) gvfsMountProc.running = true;
+                        });
+                    }
+                }
+            }
+
+            const pending = [];
+            for (const m of mounts) {
+                if (!m.uri || m.uri.startsWith("file://")) continue;
+                let nm = m.name || "";
+                if ((nm.toLowerCase() === "mtp" || nm.toLowerCase() === "afc" || nm.toLowerCase() === "gphoto2") && vnames[m.uri])
+                    nm = vnames[m.uri];
+                pending.push({ name: nm, uri: m.uri });
+            }
+
+            if (pending.length === 0) {
+                root._gvfsPendingMounts = [];
+                root._gvfsEntries = [];
+                root._rebuildDriveList();
+                buildFolderDropdownModel();
+                return;
+            }
+
+            root._gvfsPendingMounts = pending;
+            if (!gvfsInfoProc.running) {
+                gvfsInfoProc.command = ["env", "LC_ALL=C", "gio", "info", "-a", "standard::name"].concat(pending.map(p => p.uri));
+                gvfsInfoProc.running = true;
+            }
+        }
+    }
+
+    Process {
+        id: gvfsInfoProc
+        stdout: StdioCollector { id: gvfsInfoOut }
+        onExited: function() {
+            const uriToPath = ({});
+            let curUri = "";
+            for (const line of String(gvfsInfoOut.text || "").split("\n")) {
+                const um = line.match(/^uri:\s*(\S+)/);
+                if (um) {
+                    curUri = um[1].trim();
+                    continue;
+                }
+                const lm = line.match(/^local path:\s*(.+)$/);
+                if (lm && curUri) {
+                    const lp = lm[1].trim();
+                    uriToPath[curUri] = lp;
+                    uriToPath[curUri.replace(/\/+$/, "")] = lp;
+                }
+            }
+
+            const seen = ({});
+            const orderedPaths = [];
+            for (const item of root._gvfsPendingMounts) {
+                const uri = item.uri;
+                const p = uriToPath[uri] || uriToPath[uri.replace(/\/+$/, "")] || "";
+                if (!p) continue;
+                const scheme = String(uri).split(":")[0];
+                let icon = "drive";
                 if (scheme === "mtp" || scheme === "afc" || scheme === "gphoto2")
                     icon = "smartphone";
                 else if (scheme === "smb" || scheme === "sftp" || scheme === "nfs")
                     icon = "folder_shared";
-                list.push({
-                    label: m.name || m.path.split("/").pop() || "Drive",
-                    path: m.path,
-                    device: m.uri || "",
+                const nm = item.name || p.split("/").pop() || "Drive";
+                const entry = {
+                    label: nm,
+                    path: p,
+                    device: uri,
                     mounted: true,
                     icon: icon,
                     size: "",
                     fstype: "gvfs"
-                });
+                };
+                if (!seen[p]) {
+                    seen[p] = entry;
+                    orderedPaths.push(p);
+                } else {
+                    const prevLow = String(seen[p].label || "").toLowerCase();
+                    const curLow = nm.toLowerCase();
+                    if ((prevLow === "mtp" || prevLow === "afc" || prevLow === "gphoto2")
+                            && curLow !== "mtp" && curLow !== "afc" && curLow !== "gphoto2") {
+                        seen[p] = entry;
+                    }
+                }
             }
+            const list = [];
+            for (const p of orderedPaths)
+                list.push(seen[p]);
             root._gvfsEntries = list;
             root._rebuildDriveList();
             buildFolderDropdownModel();
@@ -6818,74 +7236,10 @@ DesktopPluginComponent {
 
     // ── Idle slideshow ───────────────────────────────────────────────────────
     // After the configured idle period, play images from the chosen folder
-    // inside the plugin's file area. Any input dismisses it immediately.
-    // Some compositors (niri forks) never emit per-seat ext-idle-notify events,
-    // so user activity is tracked by reading evdev directly. The helper prints
-    // "A" at most once per second when input is detected.
-    // Hotplugged devices (e.g. Bluetooth headsets) become permanently readable
-    // once removed; such dead fds are closed and dropped, otherwise the loop
-    // spins at 100% CPU. If no device is left, "NODEV" switches to the fallback.
-    Process {
-        id: activityProc
-        running: root.slideshowEnabled && root.slideshowPath !== "" && !root._idleWatcherUnavailable
-        command: ["python3", "-u", "-c",
-            "import glob, os, select, sys, time\n" +
-            "devs = {}\n" +
-            "for p in glob.glob('/dev/input/event*'):\n" +
-            "    try:\n" +
-            "        devs[os.open(p, os.O_RDONLY | os.O_NONBLOCK)] = p\n" +
-            "    except OSError:\n" +
-            "        pass\n" +
-            "if not devs:\n" +
-            "    print('NODEV', flush=True)\n" +
-            "    sys.exit(0)\n" +
-            "print('READY', flush=True)\n" +
-            "last = 0.0\n" +
-            "while devs:\n" +
-            "    r, _, _ = select.select(list(devs), [], [], 1.0)\n" +
-            "    if not r:\n" +
-            "        continue\n" +
-            "    for f in r:\n" +
-            "        try:\n" +
-            "            dead = os.read(f, 65536) == b''\n" +
-            "        except BlockingIOError:\n" +
-            "            dead = False\n" +
-            "        except OSError:\n" +
-            "            dead = True\n" +
-            "        if dead:\n" +
-            "            try:\n" +
-            "                os.close(f)\n" +
-            "            except OSError:\n" +
-            "                pass\n" +
-            "            devs.pop(f, None)\n" +
-            "    if not devs:\n" +
-            "        break\n" +
-            "    now = time.monotonic()\n" +
-            "    if now - last >= 1.0:\n" +
-            "        last = now\n" +
-            "        print('A', flush=True)\n" +
-            "if not devs:\n" +
-            "    print('NODEV', flush=True)\n"
-        ]
-        stdout: SplitParser {
-            onRead: line => {
-                if (line === "NODEV") {
-                    root._idleWatcherUnavailable = true;
-                } else if (line === "READY") {
-                    root._idleWatcherReady = true;
-                                        root._restartIdleTimer();
-                } else if (line === "A") {
-                    root._notifyUserActivity();
-                }
-            }
-        }
-    }
-
-    // Fallback for sessions where /dev/input is not readable.
+    // inside the plugin's file area via native Wayland IdleMonitor + Qt FolderListModel.
     IdleMonitor {
         id: slideshowIdleMonitor
-        enabled: root._idleWatcherUnavailable && root.slideshowEnabled
-                 && root.slideshowPath !== ""
+        enabled: root.slideshowEnabled && root.slideshowPath !== ""
         timeout: Math.max(5, root.slideshowIdleMinutes * 60)
         respectInhibitors: false
         onIsIdleChanged: {
@@ -6896,74 +7250,53 @@ DesktopPluginComponent {
         }
     }
 
-    Process {
-        id: slideshowImageProc
-        command: ["python3", "-c",
-            "import json, os, sys\n" +
-            "exts = {'.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.svg', '.avif'}\n" +
-            "out = []\n" +
-            "try:\n" +
-            "    for e in os.scandir(sys.argv[1]):\n" +
-            "        if e.is_file() and os.path.splitext(e.name)[1].lower() in exts:\n" +
-            "            out.append(e.path)\n" +
-            "    out.sort()\n" +
-            "except Exception:\n" +
-            "    pass\n" +
-            "print(json.dumps(out))\n",
-            root.slideshowPath
+    FolderListModel {
+        id: slideshowFolderModel
+        folder: (root.slideshowEnabled && root.slideshowPath !== "")
+            ? Qt.resolvedUrl("file://" + root._cleanPath(root.slideshowPath))
+            : ""
+        showDirs: false
+        showFiles: true
+        showDotAndDotDot: false
+        sortField: FolderListModel.Name
+        sortCaseSensitive: false
+        nameFilters: [
+            "*.jpg", "*.jpeg", "*.png", "*.gif", "*.webp", "*.bmp", "*.svg", "*.avif",
+            "*.JPG", "*.JPEG", "*.PNG", "*.GIF", "*.WEBP", "*.BMP", "*.SVG", "*.AVIF"
         ]
-        stdout: StdioCollector { id: slideshowImageOut }
-        onExited: function(exitCode) {
-            if (exitCode !== 0 || !root._slideshowPending)
-                return;
-            root._slideshowPending = false;
-            var list = [];
-            try { list = JSON.parse(slideshowImageOut.text || "[]"); } catch (e) { list = []; }
-            if (!list || list.length === 0)
-                return;
-            root._idlePreviewActive = true;
-            previewPopup._startIdlePlayback(list);
+        onStatusChanged: {
+            if (status === FolderListModel.Ready && root._slideshowPending)
+                root._launchSlideshowFromModel();
         }
     }
 
-    // Counts down to the slideshow while the user is idle.
-    Timer {
-        id: idleDelayTimer
-        repeat: false
-        interval: Math.max(5, root.slideshowIdleMinutes * 60) * 1000
-        onTriggered: root._startSlideshow()
-    }
-
-    function _restartIdleTimer() {
-        if (!slideshowEnabled || slideshowPath === "" || root._idlePreviewActive) {
-            idleDelayTimer.stop();
+    function _launchSlideshowFromModel() {
+        root._slideshowPending = false;
+        const list = [];
+        for (let i = 0; i < slideshowFolderModel.count; i++) {
+            const fp = slideshowFolderModel.get(i, "filePath");
+            if (fp !== undefined && fp !== null)
+                list.push(root._cleanPath(String(fp)));
+        }
+        if (list.length === 0)
             return;
-        }
-        idleDelayTimer.interval = Math.max(5, slideshowIdleMinutes * 60) * 1000;
-        idleDelayTimer.restart();
+        root._idlePreviewActive = true;
+        previewPopup._startIdlePlayback(list);
     }
+
+    function _restartIdleTimer() {}
 
     function _notifyUserActivity() {
-        if (root._idlePreviewActive) {
+        if (root._idlePreviewActive)
             _stopSlideshow();
-            _restartIdleTimer();
-        } else if (idleDelayTimer.running) {
-            idleDelayTimer.restart();
-        }
     }
 
     function _startSlideshow() {
-        if (!slideshowEnabled || slideshowPath === "")
+        if (!slideshowEnabled || slideshowPath === "" || previewPopup.visible)
             return;
-        // Never interrupt an open preview; try again after another interval.
-        if (previewPopup.visible) {
-            _restartIdleTimer();
-            return;
-        }
-        idleDelayTimer.stop();
         root._slideshowPending = true;
-        if (!slideshowImageProc.running)
-            slideshowImageProc.running = true;
+        if (slideshowFolderModel.status === FolderListModel.Ready)
+            root._launchSlideshowFromModel();
     }
 
     function _stopSlideshow() {
@@ -6972,22 +7305,16 @@ DesktopPluginComponent {
             return;
         root._idlePreviewActive = false;
         previewPopup._stopIdlePlayback();
-        _restartIdleTimer();
     }
 
     onSlideshowEnabledChanged: {
         if (!slideshowEnabled)
             _stopSlideshow();
-        _restartIdleTimer();
     }
     onSlideshowPathChanged: {
         _stopSlideshow();
-        _restartIdleTimer();
     }
-    onSlideshowIdleMinutesChanged: {
-        if (!root._idlePreviewActive)
-            _restartIdleTimer();
-    }
+    onSlideshowIdleMinutesChanged: {}
 
     // Do not keep showing images over the lock screen.
     Connections {
@@ -7032,17 +7359,34 @@ DesktopPluginComponent {
         }
     }
 
-    // Aggregated trash listing: home trash plus every mounted volume's own
-    // trash directory (see trash.py). Runs only while the Trash view is open.
+    // Aggregated trash listing via native DMS Go CLI (home trash + volume trashes).
+    // Runs only while the Trash view is open.
     Process {
         id: trashListProc
-        command: ["python3", decodeURIComponent(root._cleanPath(Qt.resolvedUrl("trash.py"))), "list"]
+        command: ["dms", "trash", "list", "--json"]
         stdout: StdioCollector { id: trashListOut }
         stderr: StdioCollector { id: trashListErr }
         onExited: function(exitCode, exitStatus) {
             if (exitCode === 0) {
                 try {
-                    root._trashEntries = JSON.parse(trashListOut.text || "[]");
+                    const arr = JSON.parse(trashListOut.text || "[]");
+                    const mapped = [];
+                    if (Array.isArray(arr)) {
+                        for (const e of arr) {
+                            if (!e || !e.filesPath) continue;
+                            mapped.push({
+                                path: e.filesPath,
+                                name: e.name || "",
+                                isDir: !!e.isDir,
+                                size: Number(e.size) || 0,
+                                mtime: e.deletionDate ? Math.floor(new Date(e.deletionDate).getTime() / 1000) : 0,
+                                root: e.trashDir || "",
+                                infoPath: e.infoPath || "",
+                                originalPath: e.originalPath || ""
+                            });
+                        }
+                    }
+                    root._trashEntries = mapped;
                 } catch (e) {
                     root._trashEntries = [];
                 }
@@ -7116,20 +7460,45 @@ DesktopPluginComponent {
         }
     }
 
-    // Paste worker: runs paste.py and streams its progress protocol
+    // Paste / transfer worker: runs cp/mv/ln/wl-paste queue sequentially
     Process {
         id: pasteProc
-        stdout: SplitParser {
-            onRead: data => root._handlePasteProgress(data)
-        }
         stderr: SplitParser {
             onRead: data => {
                 root._pasteStderr = (root._pasteStderr + data).slice(-400);
-                console.warn("paste.py stderr:", data);
             }
         }
         onExited: function(exitCode, exitStatus) {
-            root._finishPaste(exitCode);
+            if (root._pasteImageMode) {
+                root._pasteImageMode = false;
+                if (exitCode === 0) {
+                    root.pasteOkCount++;
+                } else {
+                    root.pasteFailCount++;
+                    root._pasteErrors.push(root.pasteCurrentName);
+                    root._pasteLastError = root._pasteStderr.trim().split("\n").pop() || ("exit " + exitCode);
+                }
+                root.pasteDone = 1;
+                root._finishPaste(exitCode);
+                return;
+            }
+            if (root.pastePhase === "cancelled") {
+                root._pasteQueue = [];
+                root._finishPaste(0);
+                return;
+            }
+            const job = root._pasteQueue[root._pasteIndex];
+            if (exitCode === 0) {
+                root.pasteOkCount++;
+            } else {
+                root.pasteFailCount++;
+                if (job)
+                    root._pasteErrors.push(job.src);
+                root._pasteLastError = root._pasteStderr.trim().split("\n").pop() || ("exit " + exitCode);
+            }
+            root._pasteIndex++;
+            root.pasteDone = root._pasteIndex;
+            root._runNextPasteJob();
         }
     }
 
@@ -7319,29 +7688,20 @@ DesktopPluginComponent {
             close();
         }
 
+        FileView {
+            id: previewSaveFileView
+            preload: false
+            atomicWrites: true
+            onSaveFailed: ToastService.showToast(i18n("Failed to save file"), ToastService.levelError)
+        }
+
         function _saveTextFile() {
             if (!isText) return;
-            var content = _textContent || "";
-            var fpath = root._cleanPath(filePath);
-            // Escape content for Python single-quoted string literal
-            var escaped = content
-                .replace(/\\/g, "\\\\")
-                .replace(/'/g, "\\'")
-                .replace(/\n/g, "\\n")
-                .replace(/\r/g, "\\r")
-                .replace(/\t/g, "\\t")
-                .replace(/\f/g, "\\f");
-            // Path passed via argv — no shell/python escaping needed
-            Proc.runCommand("saveText-" + Math.random(), ["python3", "-c",
-                "import sys;open(sys.argv[1],'w').write('" + escaped + "')",
-                fpath
-            ], (out, code) => {
-                if (code !== 0) {
-                    var err = out && out.trim() ? out.trim().split("\n").pop() : "";
-                    if (err.length > 120) err = err.substring(0, 120) + "…";
-                    ToastService.showToast(i18n("Failed to save file") + (err ? ": " + err : ""), ToastService.levelError);
-                }
-            }, 0, Proc.noTimeout);
+            const content = _textContent || "";
+            const fpath = root._cleanPath(filePath);
+            previewSaveFileView.path = "";
+            previewSaveFileView.path = fpath;
+            previewSaveFileView.setText(content);
         }
 
         Timer {
@@ -8599,7 +8959,7 @@ DesktopPluginComponent {
         root._extractMissingIcons();
     }
 
-    // Paste progress pill — floats above the toolbar while paste.py works
+    // Paste progress pill — floats above the toolbar during copy/move/link
     Rectangle {
         id: pasteProgressPill
         visible: root.pasteActive
@@ -8610,9 +8970,9 @@ DesktopPluginComponent {
         width: pillRow.implicitWidth + Theme.spacingL
         height: 40
         radius: 20
-        color: root.popupColor !== "" ? root.popupColor : Theme.surfaceContainer
-        border.color: Theme.withAlpha(Theme.outline, 0.25)
-        border.width: 1
+        color: root._dmsMenuSurface
+        border.color: root._dmsMenuBorder
+        border.width: root._dmsMenuBorderWidth
 
         Row {
             id: pillRow
@@ -8653,7 +9013,10 @@ DesktopPluginComponent {
                         return i18n("Cancelled");
                     if (root.pasteTotal === 0)
                         return i18n("Preparing paste...");
-                    return (root._pasteIsMove ? i18n("Moving") : i18n("Copying")) + " " + root.pasteCurrentName;
+                    const verb = root._pasteAction === "link"
+                        ? i18n("Linking")
+                        : (root._pasteIsMove ? i18n("Moving") : i18n("Copying"));
+                    return verb + " " + root.pasteCurrentName;
                 }
             }
 
