@@ -196,5 +196,12 @@
   "System Icons": "System Icons",
   "Use System Icon Theme": "Use System Icon Theme",
   "Use icons from the system icon theme for files, folders, and sidebar entries.": "Use icons from the system icon theme for files, folders, and sidebar entries.",
-  "Quick Access": "Quick Access"
+  "Quick Access": "Quick Access",
+  "items": "items",
+  "Follow System Background Opacity": "Follow System Background Opacity",
+  "Match DMS system surface opacity instead of using a custom value.": "Match DMS system surface opacity instead of using a custom value.",
+  "Follow System Border Opacity": "Follow System Border Opacity",
+  "Match DMS system border style and opacity instead of using a custom value.": "Match DMS system border style and opacity instead of using a custom value.",
+  "Follow System SideBar Opacity": "Follow System SideBar Opacity",
+  "Match DMS system popup opacity instead of using a custom value.": "Match DMS system popup opacity instead of using a custom value."
 }

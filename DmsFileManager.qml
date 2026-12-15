@@ -20,6 +20,7 @@ import "./components"
 DesktopPluginComponent {
     id: root
 
+    property var screen: null
     property bool acceptsKeyboardFocus: true
     property bool _previewBusy: false
 
@@ -79,9 +80,16 @@ DesktopPluginComponent {
     widgetHeight: pluginData.widgetHeight ?? 497
 
     // Settings config
-    readonly property real backgroundOpacity: (pluginData.backgroundOpacity ?? 0) / 100
-    readonly property real borderOpacity: (pluginData.borderOpacity ?? 39) / 100
-    readonly property real folderDropdownOpacity: pluginData.folderDropdownOpacity !== undefined ? (pluginData.folderDropdownOpacity / 100) : Theme.popupTransparency
+    readonly property bool followSystemBackgroundOpacity: pluginData.followSystemBackgroundOpacity ?? false
+    readonly property bool followSystemBorderOpacity: pluginData.followSystemBorderOpacity ?? false
+    readonly property bool followSystemSidebarOpacity: pluginData.followSystemSidebarOpacity ?? false
+    readonly property real backgroundOpacity: followSystemBackgroundOpacity ? Theme.popupTransparency : (pluginData.backgroundOpacity ?? 0) / 100
+    readonly property real borderOpacity: followSystemBorderOpacity
+        ? ((typeof BlurService !== "undefined" && BlurService.standaloneBorderWidth === 0) ? 0 : Theme.layerOutlineOpacity)
+        : (pluginData.borderOpacity ?? 39) / 100
+    readonly property real folderDropdownOpacity: followSystemSidebarOpacity
+        ? Theme.popupTransparency
+        : (pluginData.folderDropdownOpacity !== undefined ? (pluginData.folderDropdownOpacity / 100) : Theme.popupTransparency)
     property string popupColor: pluginData.popupColor ?? ""
     property string sidebarColor: pluginData.sidebarColor ?? ""
     readonly property color _dmsMenuSurface: root.popupColor !== ""
@@ -95,7 +103,7 @@ DesktopPluginComponent {
         : 1
     readonly property color _dmsSidebarSurface: root.sidebarColor !== ""
         ? Qt.alpha(root.sidebarColor, root.folderDropdownOpacity)
-        : Theme.withAlpha(Theme.readableSurface, root.folderDropdownOpacity)
+        : (root.followSystemSidebarOpacity ? Theme.readableSurface : Theme.withAlpha(Theme.readableSurface, root.folderDropdownOpacity))
     property bool showHidden: pluginData.showHidden ?? false
     property int cellSize: pluginData.cellSize ?? 78
     readonly property double sizeScale: cellSize / 84.0
@@ -141,8 +149,8 @@ DesktopPluginComponent {
     function closeAllTransientPopups() {
         if (viewModeDropdown.visible) viewModeDropdown.close();
         if (settingsDropdown.visible) settingsDropdown.close();
-        if (quickMenu.visible) quickMenu.close();
-        if (trashActionPopup.visible) trashActionPopup.close();
+        if (quickMenu.opened) quickMenu.hide();
+        if (trashActionPopup.opened) trashActionPopup.hide();
         // Overwrite dialog has no outside-close policy of its own; dismissing
         // it on focus loss also discards the pending paste ops.
         if (overwriteDialog.opened) { overwriteDialog.close(); root._pastePendingOps = []; root._pasteOverwriteAll = false; }
@@ -655,6 +663,7 @@ DesktopPluginComponent {
                  && !overwriteDialog.opened
                  && !infoDialog.opened
                  && !quickMenu.opened
+                 && !trashActionPopup.opened
                  && !settingsDropdown.opened
         onActivated: {
             if (root._previewBusy) {
@@ -726,7 +735,6 @@ DesktopPluginComponent {
         selectedPathsSet = set;
         selectedFilePaths = arr;
         lastSelectedFilePath = filePath;
-        selectionClearTimer.restart();
     }
 
     function selectSingle(filePath) {
@@ -735,7 +743,6 @@ DesktopPluginComponent {
         selectedPathsSet = set;
         selectedFilePaths = [filePath];
         lastSelectedFilePath = filePath;
-        selectionClearTimer.restart();
     }
 
     function selectRangeTo(currentIndex) {
@@ -775,7 +782,6 @@ DesktopPluginComponent {
         }
         selectedPathsSet = newSet;
         selectedFilePaths = newSelection;
-        selectionClearTimer.restart();
     }
 
     function _cleanPath(url) {
@@ -946,29 +952,43 @@ DesktopPluginComponent {
     function stopRenameArmTimer() { inlineRenameArmTimer.stop(); }
     function restartRenameArmTimer() { inlineRenameArmTimer.restart(); }
 
+    // Open a DMS DContextMenu on the screen's Wayland overlay context-menu layer
+    function _openOverlayMenu(menu, x, y) {
+        const win = root.QsWindow?.window ?? null;
+        const scr = win?.screen ?? root.screen ?? null;
+        if (scr && win) {
+            const wpos = root.mapToItem(null, x, y);
+            const ox = win.anchors?.left
+                ? (win.margins?.left ?? 0)
+                : (win.anchors?.right ? scr.width - (win.margins?.right ?? 0) - win.width : 0);
+            const oy = win.anchors?.top
+                ? (win.margins?.top ?? 0)
+                : (win.anchors?.bottom ? scr.height - (win.margins?.bottom ?? 0) - win.height : 0);
+            menu.open(scr, wpos.x + ox, wpos.y + oy, false);
+        } else {
+            menu.openAtItem(root, x, y, false);
+        }
+    }
+
     // Wrapper for showing the quick context menu from a delegate
     function showQuickMenu(filePath, fileName, fileIsDir, x, y) {
         if (root.selectedFilePaths.indexOf(filePath) === -1)
             root.selectSingle(filePath);
+        trashActionPopup.hide();
         quickMenu.currentPath = filePath;
         quickMenu.currentName = fileName;
         quickMenu.currentIsDir = fileIsDir;
-        quickMenu.parent = root;
-        quickMenu.x = Math.max(Theme.spacingS, Math.min(root.width - quickMenu.width - Theme.spacingS, x));
-        quickMenu.y = Math.max(Theme.spacingS, Math.min(root.height - quickMenu.height - Theme.spacingS, y));
-        quickMenu.open();
+        root._openOverlayMenu(quickMenu, x, y);
     }
 
     // Wrapper for showing the trash action popup from a delegate
     function showTrashActionPopup(filePath, fileName, x, y) {
         if (root.selectedFilePaths.indexOf(filePath) === -1)
             root.selectSingle(filePath);
+        quickMenu.hide();
         trashActionPopup.currentPath = filePath;
         trashActionPopup.currentName = fileName;
-        trashActionPopup.parent = root;
-        trashActionPopup.x = Math.max(Theme.spacingS, Math.min(root.width - trashActionPopup.width - Theme.spacingS, x));
-        trashActionPopup.y = Math.max(Theme.spacingS, Math.min(root.height - trashActionPopup.height - Theme.spacingS, y));
-        trashActionPopup.open();
+        root._openOverlayMenu(trashActionPopup, x, y);
     }
 
     // Quote an arbitrary string as a single-quoted POSIX shell word
@@ -1069,8 +1089,44 @@ DesktopPluginComponent {
         const uris = paths.map(p => "file://" + p.split("/").map(encodeURIComponent).join("/"));
         return {
             "text/uri-list": uris.join("\r\n") + "\r\n",
+            "x-special/gnome-copied-files": "copy\n" + uris.join("\n") + "\n",
             "text/plain": paths.join("\n")
         };
+    }
+
+    property bool _externalDragPending: false
+
+    function startExternalDrag(filePath, fileName, fileIsDir) {
+        if (root._externalDragPending || dragLauncher.dragging)
+            return;
+        if (!filePath || String(filePath).startsWith("stack://") || root.currentFolderKey === "trash")
+            return;
+
+        const paths = (root.selectedFilePaths.length > 0 && root.selectedFilePaths.indexOf(filePath) !== -1)
+            ? root.selectedFilePaths.filter(p => !String(p).startsWith("stack://"))
+            : [filePath];
+        if (paths.length === 0)
+            return;
+
+        const mimeData = root.dragMimeData(filePath);
+        dragGhost.iconName = paths.length > 1 ? "file_copy" : (fileIsDir ? "folder" : "description");
+        dragGhost.previewText = paths.length > 1
+            ? (paths.length + " " + i18n("items"))
+            : (fileName || root._cleanPath(filePath).split("/").pop());
+
+        root._externalDragPending = true;
+        const launched = dragLauncher.launch(
+            null,
+            dragGhost,
+            mimeData,
+            Qt.point(Math.round(dragGhost.width / 2), Math.round(dragGhost.height / 2)),
+            function() {
+                root._externalDragPending = false;
+                return false;
+            }
+        );
+        if (!launched)
+            root._externalDragPending = false;
     }
 
     function launchDesktopFile(path) {
@@ -1362,11 +1418,6 @@ DesktopPluginComponent {
         // A changed selection means any pending click-to-rename no longer
         // targets the clicked item.
         inlineRenameArmTimer.stop();
-        if (selectedFilePaths.length > 0) {
-            selectionClearTimer.restart();
-        } else {
-            selectionClearTimer.stop();
-        }
 
         // Update selected file info for header display
         if (selectedFilePaths.length === 1) {
@@ -1388,19 +1439,6 @@ DesktopPluginComponent {
             root.selectedFileInfo = info;
         } else {
             root.selectedFileInfo = "";
-        }
-    }
-
-    Timer {
-        id: selectionClearTimer
-        interval: 5000 // 5 seconds of inactivity
-        repeat: false
-        onTriggered: {
-            if (!renameDialog.opened && !quickMenu.opened && !trashActionPopup.opened && !marqueeArea.banding && root.renamingFilePath === "") {
-                clearSelection();
-            } else {
-                selectionClearTimer.restart();
-            }
         }
     }
 
@@ -1667,7 +1705,7 @@ DesktopPluginComponent {
     }
 
     Component.onDestruction: {
-        selectionClearTimer.stop();
+        dragLauncher.cancel();
         inlineRenameArmTimer.stop();
         localeCheckTimer.stop();
     }
@@ -2062,8 +2100,7 @@ DesktopPluginComponent {
 
         // Release the inline-rename lock if the edited item is no longer present
         // after this refresh (e.g. it was trashed/moved while being renamed),
-        // otherwise renamingFilePath stays stuck and selectionClearTimer never
-        // clears the selection again.
+        // otherwise renamingFilePath stays stuck.
         if (root.renamingFilePath !== "" && !isPathInFilteredModel(root.renamingFilePath)) {
             inlineRenameArmTimer.stop();
             root.renamingFilePath = "";
@@ -2868,9 +2905,15 @@ DesktopPluginComponent {
         anchors.margins: 15
         radius: Theme.cornerRadius
         clip: true
-        color: Theme.withAlpha(Theme.surfaceContainer, root.backgroundOpacity)
-        border.color: root.editMode ? Theme.primary : Theme.withAlpha(Theme.outline, root.borderOpacity)
-        border.width: root.editMode ? 2 : 1
+        color: root.followSystemBackgroundOpacity
+            ? Theme.readableSurface
+            : Theme.withAlpha(Theme.surfaceContainer, root.backgroundOpacity)
+        border.color: root.editMode
+            ? Theme.primary
+            : (root.followSystemBorderOpacity ? root._dmsMenuBorder : Theme.withAlpha(Theme.outline, root.borderOpacity))
+        border.width: root.editMode
+            ? 2
+            : (root.followSystemBorderOpacity ? root._dmsMenuBorderWidth : (root.borderOpacity > 0 ? 1 : 0))
 
         Item {
             anchors.fill: parent
@@ -3125,12 +3168,9 @@ DesktopPluginComponent {
                         height: parent.height; width: fileStatusRow.implicitWidth
                         hoverEnabled: true; cursorShape: Qt.PointingHandCursor; visible: folderModel.count > 0 && !root.folderPathEditMode
                         onClicked: mouse => {
-                            if (quickMenu.visible) { quickMenu.close(); return; }
+                            if (quickMenu.opened) { quickMenu.hide(); return; }
                             if (root.selectedFilePaths.length === 0) return;
                             const globalPos = mapToItem(root, mouse.x, mouse.y);
-                            quickMenu.parent = root;
-                            quickMenu.x = Math.max(0, Math.min(root.width - quickMenu.width, globalPos.x));
-                            quickMenu.y = Math.max(0, Math.min(root.height - quickMenu.height, globalPos.y));
                             if (root.selectedFilePaths.length === 1) {
                                 const path = root.selectedFilePaths[0];
                                 quickMenu.currentPath = path;
@@ -3138,7 +3178,7 @@ DesktopPluginComponent {
                                 const me = root._modelEntryByPath(path);
                                 if (me) quickMenu.currentIsDir = me.item.fileIsDir;
                             }
-                            quickMenu.open();
+                            root._openOverlayMenu(quickMenu, globalPos.x, globalPos.y);
                         }
                         Row {
                             id: fileStatusRow; anchors.verticalCenter: parent.verticalCenter; spacing: 4
@@ -3729,42 +3769,84 @@ DesktopPluginComponent {
                             }
 
                             // Background Opacity
-                            Row { width: parent.width; height: 24; spacing: Theme.spacingS
-                                StyledText { text: i18n("Bg Opacity"); font.pixelSize: Theme.fontSizeSmall - 1; color: Theme.surfaceVariantText; width: 85; anchors.verticalCenter: parent.verticalCenter }
-                                Item { width: parent.width - 85 - 40; height: parent.height; anchors.verticalCenter: parent.verticalCenter
-                                    Slider {
-                                        id: bgSlider; anchors.verticalCenter: parent.verticalCenter; width: parent.width
-                                        from: 0; to: 100; value: pluginData.backgroundOpacity ?? 0
-                                        onMoved: { if (pluginService) pluginService.savePluginData(pluginId, "backgroundOpacity", Math.round(value)) }
+                            Column { width: parent.width; spacing: 2
+                                Item { width: parent.width; height: 20
+                                    StyledText { text: i18n("Bg Opacity"); font.pixelSize: Theme.fontSizeSmall - 1; color: Theme.surfaceVariantText; anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter }
+                                    Rectangle {
+                                        anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                                        width: bgSysTxt.implicitWidth + 12; height: 18; radius: Theme.cornerRadiusS
+                                        color: root.followSystemBackgroundOpacity ? Theme.withAlpha(Theme.primary, 0.18) : "transparent"
+                                        border.width: 1
+                                        border.color: root.followSystemBackgroundOpacity ? Theme.primary : Theme.withAlpha(Theme.outline, 0.35)
+                                        StyledText { id: bgSysTxt; anchors.centerIn: parent; text: i18n("System"); font.pixelSize: Theme.fontSizeSmall - 2; font.weight: root.followSystemBackgroundOpacity ? Font.Medium : Font.Normal; color: root.followSystemBackgroundOpacity ? Theme.primary : Theme.surfaceVariantText }
+                                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                            onClicked: { if (pluginService) pluginService.savePluginData(pluginId, "followSystemBackgroundOpacity", !root.followSystemBackgroundOpacity) } }
                                     }
                                 }
-                                StyledText { text: Math.round(bgSlider.value) + "%"; font.pixelSize: Theme.fontSizeSmall - 1; color: Theme.surfaceText; width: 35; anchors.verticalCenter: parent.verticalCenter }
+                                Row { width: parent.width; height: 22; spacing: Theme.spacingS; opacity: root.followSystemBackgroundOpacity ? 0.45 : 1.0
+                                    Item { width: parent.width - 42 - Theme.spacingS; height: parent.height; anchors.verticalCenter: parent.verticalCenter
+                                        Slider {
+                                            id: bgSlider; enabled: !root.followSystemBackgroundOpacity; anchors.verticalCenter: parent.verticalCenter; width: parent.width
+                                            from: 0; to: 100; value: pluginData.backgroundOpacity ?? 0
+                                            onMoved: { if (pluginService) pluginService.savePluginData(pluginId, "backgroundOpacity", Math.round(value)) }
+                                        }
+                                    }
+                                    StyledText { text: root.followSystemBackgroundOpacity ? i18n("System") : Math.round(bgSlider.value) + "%"; font.pixelSize: Theme.fontSizeSmall - 1; color: Theme.surfaceText; width: 42; horizontalAlignment: Text.AlignRight; elide: Text.ElideRight; anchors.verticalCenter: parent.verticalCenter }
+                                }
                             }
 
                             // Border Opacity
-                            Row { width: parent.width; height: 24; spacing: Theme.spacingS
-                                StyledText { text: i18n("Border Opacity"); font.pixelSize: Theme.fontSizeSmall - 1; color: Theme.surfaceVariantText; width: 85; anchors.verticalCenter: parent.verticalCenter }
-                                Item { width: parent.width - 85 - 40; height: parent.height; anchors.verticalCenter: parent.verticalCenter
-                                    Slider {
-                                        id: borderSlider; anchors.verticalCenter: parent.verticalCenter; width: parent.width
-                                        from: 0; to: 100; value: pluginData.borderOpacity ?? 100
-                                        onMoved: { if (pluginService) pluginService.savePluginData(pluginId, "borderOpacity", Math.round(value)) }
+                            Column { width: parent.width; spacing: 2
+                                Item { width: parent.width; height: 20
+                                    StyledText { text: i18n("Border Opacity"); font.pixelSize: Theme.fontSizeSmall - 1; color: Theme.surfaceVariantText; anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter }
+                                    Rectangle {
+                                        anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                                        width: borderSysTxt.implicitWidth + 12; height: 18; radius: Theme.cornerRadiusS
+                                        color: root.followSystemBorderOpacity ? Theme.withAlpha(Theme.primary, 0.18) : "transparent"
+                                        border.width: 1
+                                        border.color: root.followSystemBorderOpacity ? Theme.primary : Theme.withAlpha(Theme.outline, 0.35)
+                                        StyledText { id: borderSysTxt; anchors.centerIn: parent; text: i18n("System"); font.pixelSize: Theme.fontSizeSmall - 2; font.weight: root.followSystemBorderOpacity ? Font.Medium : Font.Normal; color: root.followSystemBorderOpacity ? Theme.primary : Theme.surfaceVariantText }
+                                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                            onClicked: { if (pluginService) pluginService.savePluginData(pluginId, "followSystemBorderOpacity", !root.followSystemBorderOpacity) } }
                                     }
                                 }
-                                StyledText { text: Math.round(borderSlider.value) + "%"; font.pixelSize: Theme.fontSizeSmall - 1; color: Theme.surfaceText; width: 35; anchors.verticalCenter: parent.verticalCenter }
+                                Row { width: parent.width; height: 22; spacing: Theme.spacingS; opacity: root.followSystemBorderOpacity ? 0.45 : 1.0
+                                    Item { width: parent.width - 42 - Theme.spacingS; height: parent.height; anchors.verticalCenter: parent.verticalCenter
+                                        Slider {
+                                            id: borderSlider; enabled: !root.followSystemBorderOpacity; anchors.verticalCenter: parent.verticalCenter; width: parent.width
+                                            from: 0; to: 100; value: pluginData.borderOpacity ?? 100
+                                            onMoved: { if (pluginService) pluginService.savePluginData(pluginId, "borderOpacity", Math.round(value)) }
+                                        }
+                                    }
+                                    StyledText { text: root.followSystemBorderOpacity ? i18n("System") : Math.round(borderSlider.value) + "%"; font.pixelSize: Theme.fontSizeSmall - 1; color: Theme.surfaceText; width: 42; horizontalAlignment: Text.AlignRight; elide: Text.ElideRight; anchors.verticalCenter: parent.verticalCenter }
+                                }
                             }
 
                             // SideBar Opacity
-                            Row { width: parent.width; height: 24; spacing: Theme.spacingS
-                                StyledText { text: i18n("SideBar Opacity"); font.pixelSize: Theme.fontSizeSmall - 1; color: Theme.surfaceVariantText; width: 85; anchors.verticalCenter: parent.verticalCenter }
-                                Item { width: parent.width - 85 - 40; height: parent.height; anchors.verticalCenter: parent.verticalCenter
-                                    Slider {
-                                        id: sbSlider; anchors.verticalCenter: parent.verticalCenter; width: parent.width
-                                        from: 0; to: 100; value: pluginData.folderDropdownOpacity ?? 95
-                                        onMoved: { if (pluginService) pluginService.savePluginData(pluginId, "folderDropdownOpacity", Math.round(value)) }
+                            Column { width: parent.width; spacing: 2
+                                Item { width: parent.width; height: 20
+                                    StyledText { text: i18n("SideBar Opacity"); font.pixelSize: Theme.fontSizeSmall - 1; color: Theme.surfaceVariantText; anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter }
+                                    Rectangle {
+                                        anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                                        width: sbSysTxt.implicitWidth + 12; height: 18; radius: Theme.cornerRadiusS
+                                        color: root.followSystemSidebarOpacity ? Theme.withAlpha(Theme.primary, 0.18) : "transparent"
+                                        border.width: 1
+                                        border.color: root.followSystemSidebarOpacity ? Theme.primary : Theme.withAlpha(Theme.outline, 0.35)
+                                        StyledText { id: sbSysTxt; anchors.centerIn: parent; text: i18n("System"); font.pixelSize: Theme.fontSizeSmall - 2; font.weight: root.followSystemSidebarOpacity ? Font.Medium : Font.Normal; color: root.followSystemSidebarOpacity ? Theme.primary : Theme.surfaceVariantText }
+                                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                            onClicked: { if (pluginService) pluginService.savePluginData(pluginId, "followSystemSidebarOpacity", !root.followSystemSidebarOpacity) } }
                                     }
                                 }
-                                StyledText { text: Math.round(sbSlider.value) + "%"; font.pixelSize: Theme.fontSizeSmall - 1; color: Theme.surfaceText; width: 35; anchors.verticalCenter: parent.verticalCenter }
+                                Row { width: parent.width; height: 22; spacing: Theme.spacingS; opacity: root.followSystemSidebarOpacity ? 0.45 : 1.0
+                                    Item { width: parent.width - 42 - Theme.spacingS; height: parent.height; anchors.verticalCenter: parent.verticalCenter
+                                        Slider {
+                                            id: sbSlider; enabled: !root.followSystemSidebarOpacity; anchors.verticalCenter: parent.verticalCenter; width: parent.width
+                                            from: 0; to: 100; value: pluginData.folderDropdownOpacity ?? 95
+                                            onMoved: { if (pluginService) pluginService.savePluginData(pluginId, "folderDropdownOpacity", Math.round(value)) }
+                                        }
+                                    }
+                                    StyledText { text: root.followSystemSidebarOpacity ? i18n("System") : Math.round(sbSlider.value) + "%"; font.pixelSize: Theme.fontSizeSmall - 1; color: Theme.surfaceText; width: 42; horizontalAlignment: Text.AlignRight; elide: Text.ElideRight; anchors.verticalCenter: parent.verticalCenter }
+                                }
                             }
 
                             // Empty indicator color
@@ -4512,7 +4594,6 @@ DesktopPluginComponent {
                         keptSelection = (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) ? root.selectedFilePaths.slice() : [];
                         pastThreshold = false;
                         banding = true;
-                        selectionClearTimer.stop();
                     }
 
                     onPositionChanged: mouse => {
@@ -4535,8 +4616,6 @@ DesktopPluginComponent {
                                 root.endInlineRename();
                             if (!hadKept)
                                 root.clearSelection();
-                        } else if (root.selectedFilePaths.length > 0) {
-                            selectionClearTimer.restart();
                         }
                     }
 
@@ -4629,6 +4708,8 @@ DesktopPluginComponent {
                             root.endInlineRename();
                         } else if (mouse.button === Qt.MiddleButton) {
                             createDialog.showFor(false);
+                        } else if (mouse.button === Qt.LeftButton && root.selectedFilePaths.length > 0) {
+                            root.clearSelection();
                         }
                     }
                 }
@@ -4709,7 +4790,7 @@ DesktopPluginComponent {
                     id: dropArea
                     anchors.fill: parent
                     z: 100
-                    enabled: root.currentFolderKey !== "trash"
+                    enabled: root.currentFolderKey !== "trash" && !root._externalDragPending && !dragLauncher.dragging
                     keys: ["text/uri-list"]
 
                     onEntered: drag => {
@@ -4821,11 +4902,13 @@ DesktopPluginComponent {
                 else if (createAppDialog.opened) createAppDialog.close();
                 else if (createStackDialog.opened) createStackDialog.close();
                 else if (quickMenu.opened) quickMenu.close();
+                else if (trashActionPopup.opened) trashActionPopup.close();
                 else if (createDropdown.opened) createDropdown.close();
                 else if (sortByDropdown.opened) sortByDropdown.close();
                 else if (filterDropdown.opened) filterDropdown.close();
                 else if (viewModeDropdown.opened) viewModeDropdown.close();
                 else if (settingsDropdown.opened) settingsDropdown.close();
+                else if (root.selectedFilePaths.length > 0) root.clearSelection();
                 else if (root.folderHistory.length > 0) root.goBackFolder();
                 event.accepted = true;
             }
@@ -4847,476 +4930,278 @@ DesktopPluginComponent {
         }
     }
 
-    // Quick Action Menu on Middle Click (aligned with DMS DContextMenu)
-    Popup {
+    DDragLauncher {
+        id: dragLauncher
+        width: 1
+        height: 1
+        visible: true
+        opacity: 0
+        supportedActions: Qt.CopyAction | Qt.MoveAction
+    }
+
+    Rectangle {
+        id: dragGhost
+        property string previewText: ""
+        property string iconName: "description"
+
+        x: -9999
+        y: -9999
+        visible: true
+        opacity: 1
+        width: Math.min(240, Math.max(96, dragGhostRow.implicitWidth + Theme.spacingM * 2))
+        height: 36
+        radius: Theme.cornerRadiusL
+        color: Theme.chipSurface
+        border.width: 1
+        border.color: Theme.primary
+        clip: true
+
+        Row {
+            id: dragGhostRow
+            anchors.centerIn: parent
+            spacing: Theme.spacingS
+
+            DankIcon {
+                name: dragGhost.iconName
+                size: 16
+                color: Theme.primary
+                anchors.verticalCenter: parent.verticalCenter
+            }
+
+            StyledText {
+                text: dragGhost.previewText
+                color: Theme.surfaceText
+                font.pixelSize: Theme.fontSizeSmall
+                font.weight: Theme.fontWeightMedium
+                elide: Text.ElideRight
+                maximumLineCount: 1
+                width: Math.min(192, implicitWidth)
+                anchors.verticalCenter: parent.verticalCenter
+            }
+        }
+    }
+
+    // Quick Action Menu on Middle Click (DMS Wayland overlay)
+    DContextMenu {
         id: quickMenu
-        width: 208
-        height: menuColumn.implicitHeight + Theme.spacingXS * 2
-        padding: 0
-        modal: false
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
         property string currentPath: ""
         property string currentName: ""
         property bool currentIsDir: false
         // key of the menu item ("filepath"/"dirpath") currently showing its green check
         property string _checkItem: ""
+        readonly property bool opened: openState
+
+        function close() { hide(); }
+
+        layerNamespace: "dms:filemanager-context-menu"
+        keyboardNavigable: true
+        minMenuWidth: 208
 
         Timer {
             id: quickMenuCheckTimer
             interval: 900
-            onTriggered: quickMenu.close()
+            onTriggered: quickMenu.hide()
         }
 
-        onOpened: _checkItem = ""
-
-        enter: Transition {
-            enabled: !Theme.reduceMotion
-            NumberAnimation {
-                property: "opacity"
-                from: 0
-                to: 1
-                duration: Theme.expressiveDurations.expressiveFastEffects
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Theme.expressiveCurves.expressiveFastEffects
-            }
+        onOpenStateChanged: {
+            if (openState)
+                _checkItem = "";
+            else
+                quickMenuCheckTimer.stop();
         }
 
-        exit: Transition {
-            enabled: !Theme.reduceMotion
-            NumberAnimation {
-                property: "opacity"
-                from: 1
-                to: 0
-                duration: Theme.expressiveDurations.expressiveFastEffects
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Theme.expressiveCurves.expressiveFastEffects
-            }
-        }
-
-        background: Rectangle {
-            color: "transparent"
-        }
-
-        contentItem: Rectangle {
-            color: root._dmsMenuSurface
-            radius: Theme.windowRadius
-            border.color: root._dmsMenuBorder
-            border.width: root._dmsMenuBorderWidth
-
-            DmsCommon.ElevationShadow {
-                anchors.fill: parent
-                z: -1
-                level: Theme.elevationLevel2
-                targetRadius: parent.radius
-                targetColor: "transparent"
-                shadowEnabled: Theme.elevationEnabled
-            }
-
-            Column {
-                id: menuColumn
-                anchors.fill: parent
-                anchors.margins: Theme.spacingXS
-                spacing: Theme.groupedListGap
-
-                Repeater {
-                    model: [
-                        {
-                            text: i18n("Open"),
-                            icon: "open_in_new",
-                            visible: true,
-                            action: function() {
-                                quickMenu.close();
-                                for (let path of root.selectedFilePaths) {
-                                    let clean = root._cleanPath(path);
-                                    if (clean.endsWith(".desktop")) {
-                                        root.launchDesktopFile(path);
-                                    } else {
-                                        root.execFile(clean);
-                                    }
-                                }
-                                root.clearSelection();
-                            }
-                        },
-                        {
-                            text: i18n("Open with..."),
-                            icon: "app_registration",
-                            visible: root.selectedFilePaths.length === 1 && !quickMenu.currentPath.startsWith("stack://") && !quickMenu.currentIsDir,
-                            action: function() {
-                                quickMenu.close();
-                                let clean = root._cleanPath(quickMenu.currentPath);
-                                Quickshell.execDetached(["dms", "open", clean]);
-                                root.clearSelection();
-                            }
-                        },
-                        {
-                            text: i18n("Float File"),
-                            icon: "picture_in_picture",
-                            visible: root.selectedFilePaths.length === 1 && (root.isImage(quickMenu.currentName) || quickMenu.currentName.toLowerCase().endsWith(".pdf")),
-                            action: function() {
-                                quickMenu.close();
-                                const path = root.selectedFilePaths[0];
-                                Quickshell.execDetached(["dms", "ipc", "call", "floaty", "floatFromUrl", "file://" + path]);
-                            }
-                        },
-                        {
-                            text: i18n("Copy"),
-                            icon: "content_copy",
-                            visible: false,
-                            action: function() {
-                                quickMenu.close();
-                                const paths = root.selectedFilePaths;
-                                const name = quickMenu.currentName;
-
-                                // Single image file: use DMS clipboard.copyFile so it appears
-                                // in the DMS clipboard history and can be pasted in any app.
-                                if (paths.length === 1 && root.isImage(name)) {
-                                    DMSService.sendRequest("clipboard.copyFile", { "filePath": paths[0] }, function(resp) {
-                                        if (resp.error) {
-                                            ToastService.showToast(i18n("Copy failed") + ": " + resp.error, ToastService.levelError);
-                                        } else {
-                                            ToastService.showToast(i18n("Image Copied") + ": " + name, ToastService.levelInfo);
-                                        }
-                                    });
-                                    return;
-                                }
-
-                                // Multi-file or non-image: use wl-copy with the gnome URI
-                                // format so the selection can be pasted into file managers.
-                                // Note: dms cl copy cannot be used here because the DMS daemon
-                                // intercepts and re-serves the entry, corrupting the content.
-                                let uris = [];
-                                for (let path of paths) {
-                                    uris.push("file://" + path);
-                                }
-                                const cmd = "echo -ne \"copy\\n" + uris.join("\\n") + "\" | wl-copy -t x-special/gnome-copied-files";
-                                Quickshell.execDetached(["bash", "-c", cmd]);
-
-                                const label = paths.length > 1
-                                    ? i18n("Copied %1 items").arg(paths.length)
-                                    : i18n("File Copied") + ": " + name;
-                                ToastService.showToast(label, ToastService.levelInfo);
-                            }
-                        },
-                        {
-                            text: i18n("Copy File Path"),
-                            icon: "content_copy",
-                            key: "filepath",
-                            visible: true,
-                            action: function() {
-                                const joinedPaths = root.selectedFilePaths.join("\n");
-                                Quickshell.execDetached(["dms", "cl", "copy", joinedPaths]);
-                                // Stay open and show a green check, then auto-close
-                                quickMenu._checkItem = "filepath";
-                                quickMenuCheckTimer.restart();
-                            }
-                        },
-                        {
-                            text: i18n("Copy Dir Path"),
-                            icon: "folder_copy",
-                            key: "dirpath",
-                            visible: true,
-                            action: function() {
-                                let dirPath = root._cleanPath(String(root.targetFolderUrl));
-                                Quickshell.execDetached(["dms", "cl", "copy", dirPath]);
-                                quickMenu._checkItem = "dirpath";
-                                quickMenuCheckTimer.restart();
-                            }
-                        },
-                        {
-                            actionName: "favorite",
-                            visible: true,
-                            action: function() {
-                                quickMenu.close();
-                                root.toggleFavorite(quickMenu.currentPath);
-                            }
-                        },
-                        {
-                            text: i18n("Add to Bookmarks"),
-                            icon: "bookmark",
-                            visible: root.selectedFilePaths.length === 1 && quickMenu.currentIsDir && !quickMenu.currentPath.startsWith("stack://"),
-                            action: function() {
-                                quickMenu.close();
-                                root.addToGtkBookmarks(quickMenu.currentPath);
-                            }
-                        },
-                        {
-                            actionName: "pin",
-                            visible: true,
-                            action: function() {
-                                quickMenu.close();
-                                root.togglePin(quickMenu.currentPath);
-                            }
-                        },
-                        {
-                            text: i18n("Rename"),
-                            icon: "edit",
-                            visible: root.selectedFilePaths.length <= 1,
-                            action: function() {
-                                quickMenu.close();
-                                renameDialog.showFor(quickMenu.currentPath, quickMenu.currentName, quickMenu.currentIsDir);
-                            }
-                        },
-                        {
-                            text: i18n("Information"),
-                            icon: "info",
-                            visible: root.selectedFilePaths.length <= 1 && !quickMenu.currentPath.startsWith("stack://"),
-                            action: function() {
-                                quickMenu.close();
-                                infoDialog.showFor(quickMenu.currentPath, quickMenu.currentName, quickMenu.currentIsDir);
-                            }
-                        },
-                        {
-                            text: i18n("Group into Stack"),
-                            icon: "layers",
-                            visible: root.selectedFilePaths.length > 1 && root.selectedFilePaths.every(p => !p.startsWith("stack://")),
-                            action: function() {
-                                quickMenu.close();
-                                createStackDialog.showFor(root.selectedFilePaths);
-                            }
-                        },
-                        {
-                            text: i18n("Ungroup Stack"),
-                            icon: "layers_clear",
-                            visible: root.selectedFilePaths.length === 1 && quickMenu.currentPath.startsWith("stack://"),
-                            action: function() {
-                                quickMenu.close();
-                                let stackId = quickMenu.currentPath.substring(8);
-                                root.ungroupStack(stackId);
-                            }
-                        },
-                        { isSeparator: true },
-                        {
-                            text: i18n("Move to Trash"),
-                            icon: "delete",
-                            dangerous: true,
-                            visible: root.selectedFilePaths.every(p => !p.startsWith("stack://")),
-                            action: function() {
-                                quickMenu.close();
-                                root.trashPaths(root.selectedFilePaths);
-                                root.clearSelection();
-                            }
+        menuItems: {
+            void root._i18nToken;
+            const selCount = root.selectedFilePaths.length;
+            const curPath = quickMenu.currentPath;
+            const curName = quickMenu.currentName;
+            const curIsDir = quickMenu.currentIsDir;
+            const isStack = curPath.startsWith("stack://");
+            const allNonStack = root.selectedFilePaths.every(p => !p.startsWith("stack://"));
+            const isFav = root.favoritePaths.indexOf(curPath) !== -1;
+            const isPinned = root.pinnedPaths.indexOf(curPath) !== -1;
+            const checkKey = quickMenu._checkItem;
+            return [
+                {
+                    type: "item",
+                    text: i18n("Open"),
+                    icon: "open_in_new",
+                    action: function() {
+                        for (let path of root.selectedFilePaths) {
+                            const clean = root._cleanPath(path);
+                            if (clean.endsWith(".desktop"))
+                                root.launchDesktopFile(path);
+                            else
+                                root.execFile(clean);
                         }
-                    ]
-
-                    delegate: Rectangle {
-                        width: parent.width
-                        property bool isSeparator: !!modelData.isSeparator
-                        property bool itemVisible: modelData.visible !== undefined ? modelData.visible : true
-                        visible: itemVisible
-                        height: !itemVisible ? 0 : (isSeparator ? (Theme.spacingXS + 5) : 32)
-                        radius: isSeparator ? 0 : Theme.cornerRadiusM
-                        color: {
-                            if (isSeparator)
-                                return "transparent";
-                            if (modelData.dangerous)
-                                return menuArea.pressed ? Theme.errorSelected : (menuArea.containsMouse ? Theme.errorHover : "transparent");
-                            return menuArea.pressed ? Theme.surfacePressed : (menuArea.containsMouse ? Theme.surfaceHover : "transparent");
-                        }
-                        Behavior on color { ColorAnimation { duration: 100 } }
-
-                        DDivider {
-                            visible: isSeparator
-                            anchors.centerIn: parent
-                            inset: Theme.spacingS
-                            color: Theme.outlineHeavy
-                        }
-
-                        Row {
-                            visible: !isSeparator
-                            anchors.left: parent.left
-                            anchors.leftMargin: Theme.spacingM
-                            anchors.right: parent.right
-                            anchors.rightMargin: Theme.spacingM + (checkIcon.visible ? 16 + Theme.spacingS : 0)
-                            anchors.verticalCenter: parent.verticalCenter
-                            spacing: Theme.spacingM
-
-                            DankIcon {
-                                name: modelData.actionName === "favorite"
-                                    ? (root.favoritePaths.indexOf(quickMenu.currentPath) !== -1 ? "star" : "star_outline")
-                                    : (modelData.actionName === "pin"
-                                        ? "push_pin"
-                                        : (modelData.icon || ""))
-                                size: 16
-                                color: modelData.dangerous ? Theme.error : (menuArea.containsMouse ? Theme.onSurface : Theme.onSurfaceVariant)
-                                anchors.verticalCenter: parent.verticalCenter
-                                visible: !isSeparator && parent.parent.itemVisible
-                            }
-
-                            StyledText {
-                                text: modelData.actionName === "favorite"
-                                    ? (root.favoritePaths.indexOf(quickMenu.currentPath) !== -1 ? i18n("Remove from Favorites") : i18n("Add to Favorites"))
-                                    : (modelData.actionName === "pin"
-                                        ? (root.pinnedPaths.indexOf(quickMenu.currentPath) !== -1 ? i18n("Unpin from Top") : i18n("Pin to Top"))
-                                        : (modelData.text || ""))
-                                width: parent.width - 16 - Theme.spacingM
-                                font.pixelSize: Theme.fontSizeSmall
-                                font.weight: Theme.fontWeight
-                                color: modelData.dangerous ? Theme.error : Theme.onSurface
-                                anchors.verticalCenter: parent.verticalCenter
-                                elide: Text.ElideRight
-                                visible: !isSeparator && parent.parent.itemVisible
-                            }
-                        }
-
-                        // Green check feedback for copy-path actions
-                        DankIcon {
-                            id: checkIcon
-                            name: "check_circle"
-                            size: 16
-                            color: Theme.success
-                            anchors.right: parent.right
-                            anchors.rightMargin: Theme.spacingM
-                            anchors.verticalCenter: parent.verticalCenter
-                            visible: !isSeparator && quickMenu._checkItem === modelData.key
-                        }
-
-                        MouseArea {
-                            id: menuArea
-                            anchors.fill: parent
-                            enabled: !isSeparator
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: modelData.action()
-                        }
+                        root.clearSelection();
+                    }
+                },
+                {
+                    type: "item",
+                    text: i18n("Open with..."),
+                    icon: "app_registration",
+                    hidden: !(selCount === 1 && !isStack && !curIsDir),
+                    action: function() {
+                        const clean = root._cleanPath(quickMenu.currentPath);
+                        Quickshell.execDetached(["dms", "open", clean]);
+                        root.clearSelection();
+                    }
+                },
+                {
+                    type: "item",
+                    text: i18n("Float File"),
+                    icon: "picture_in_picture",
+                    hidden: !(selCount === 1 && (root.isImage(curName) || curName.toLowerCase().endsWith(".pdf"))),
+                    action: function() {
+                        const path = root.selectedFilePaths[0];
+                        Quickshell.execDetached(["dms", "ipc", "call", "floaty", "floatFromUrl", "file://" + path]);
+                    }
+                },
+                {
+                    type: "item",
+                    text: i18n("Copy File Path"),
+                    icon: "content_copy",
+                    trailingIcon: checkKey === "filepath" ? "check_circle" : "",
+                    keepOpen: true,
+                    action: function() {
+                        const joinedPaths = root.selectedFilePaths.join("\n");
+                        Quickshell.execDetached(["dms", "cl", "copy", joinedPaths]);
+                        // Stay open and show feedback check, then auto-close
+                        quickMenu._checkItem = "filepath";
+                        quickMenuCheckTimer.restart();
+                    }
+                },
+                {
+                    type: "item",
+                    text: i18n("Copy Dir Path"),
+                    icon: "folder_copy",
+                    trailingIcon: checkKey === "dirpath" ? "check_circle" : "",
+                    keepOpen: true,
+                    action: function() {
+                        const dirPath = root._cleanPath(String(root.targetFolderUrl));
+                        Quickshell.execDetached(["dms", "cl", "copy", dirPath]);
+                        quickMenu._checkItem = "dirpath";
+                        quickMenuCheckTimer.restart();
+                    }
+                },
+                {
+                    type: "item",
+                    text: isFav ? i18n("Remove from Favorites") : i18n("Add to Favorites"),
+                    icon: isFav ? "star" : "star_outline",
+                    action: function() {
+                        root.toggleFavorite(quickMenu.currentPath);
+                    }
+                },
+                {
+                    type: "item",
+                    text: i18n("Add to Bookmarks"),
+                    icon: "bookmark",
+                    hidden: !(selCount === 1 && curIsDir && !isStack),
+                    action: function() {
+                        root.addToGtkBookmarks(quickMenu.currentPath);
+                    }
+                },
+                {
+                    type: "item",
+                    text: isPinned ? i18n("Unpin from Top") : i18n("Pin to Top"),
+                    icon: "push_pin",
+                    action: function() {
+                        root.togglePin(quickMenu.currentPath);
+                    }
+                },
+                {
+                    type: "item",
+                    text: i18n("Rename"),
+                    icon: "edit",
+                    hidden: !(selCount <= 1),
+                    action: function() {
+                        renameDialog.showFor(quickMenu.currentPath, quickMenu.currentName, quickMenu.currentIsDir);
+                    }
+                },
+                {
+                    type: "item",
+                    text: i18n("Information"),
+                    icon: "info",
+                    hidden: !(selCount <= 1 && !isStack),
+                    action: function() {
+                        infoDialog.showFor(quickMenu.currentPath, quickMenu.currentName, quickMenu.currentIsDir);
+                    }
+                },
+                {
+                    type: "item",
+                    text: i18n("Group into Stack"),
+                    icon: "layers",
+                    hidden: !(selCount > 1 && allNonStack),
+                    action: function() {
+                        createStackDialog.showFor(root.selectedFilePaths);
+                    }
+                },
+                {
+                    type: "item",
+                    text: i18n("Ungroup Stack"),
+                    icon: "layers_clear",
+                    hidden: !(selCount === 1 && isStack),
+                    action: function() {
+                        const stackId = quickMenu.currentPath.substring(8);
+                        root.ungroupStack(stackId);
+                    }
+                },
+                {
+                    type: "separator",
+                    hidden: !allNonStack
+                },
+                {
+                    type: "item",
+                    text: i18n("Move to Trash"),
+                    icon: "delete",
+                    isDestructive: true,
+                    hidden: !allNonStack,
+                    action: function() {
+                        root.trashPaths(root.selectedFilePaths);
+                        root.clearSelection();
                     }
                 }
-            }
+            ];
         }
     }
 
-    // Trash Action Popup — middle-click in trash (aligned with DMS DContextMenu)
-    Popup {
+    // Trash Action Popup — middle-click in trash (DMS Wayland overlay)
+    DContextMenu {
         id: trashActionPopup
-        width: 204
-        height: menuColumnTrash.implicitHeight + Theme.spacingXS * 2
-        padding: 0
-        modal: false
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
         property string currentPath: ""
         property string currentName: ""
+        readonly property bool opened: openState
 
-        enter: Transition {
-            enabled: !Theme.reduceMotion
-            NumberAnimation {
-                property: "opacity"
-                from: 0
-                to: 1
-                duration: Theme.expressiveDurations.expressiveFastEffects
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Theme.expressiveCurves.expressiveFastEffects
-            }
-        }
+        function close() { hide(); }
 
-        exit: Transition {
-            enabled: !Theme.reduceMotion
-            NumberAnimation {
-                property: "opacity"
-                from: 1
-                to: 0
-                duration: Theme.expressiveDurations.expressiveFastEffects
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Theme.expressiveCurves.expressiveFastEffects
-            }
-        }
+        layerNamespace: "dms:filemanager-context-menu"
+        keyboardNavigable: true
+        minMenuWidth: 204
 
-        background: Rectangle {
-            color: "transparent"
-        }
-
-        contentItem: Rectangle {
-            color: root._dmsMenuSurface
-            radius: Theme.windowRadius
-            border.color: root._dmsMenuBorder
-            border.width: root._dmsMenuBorderWidth
-
-            DmsCommon.ElevationShadow {
-                anchors.fill: parent
-                z: -1
-                level: Theme.elevationLevel2
-                targetRadius: parent.radius
-                targetColor: "transparent"
-                shadowEnabled: Theme.elevationEnabled
-            }
-
-            Column {
-                id: menuColumnTrash
-                anchors.fill: parent
-                anchors.margins: Theme.spacingXS
-                spacing: Theme.groupedListGap
-
-                Repeater {
-                    model: [
-                        {
-                            text: i18n("Restore"),
-                            icon: "restore_from_trash",
-                            dangerous: false,
-                            action: function() {
-                                trashActionPopup.close();
-                                root.restoreFromTrash(trashActionPopup.currentPath);
-                            }
-                        },
-                        {
-                            text: i18n("Delete Permanently"),
-                            icon: "delete_forever",
-                            dangerous: true,
-                            action: function() {
-                                trashActionPopup.close();
-                                root.deleteFromTrashPermanently(trashActionPopup.currentPath);
-                            }
-                        }
-                    ]
-
-                    delegate: Rectangle {
-                        width: parent.width
-                        property bool itemVisible: true
-                        visible: itemVisible
-                        height: 32
-                        radius: Theme.cornerRadiusM
-                        color: {
-                            if (modelData.dangerous)
-                                return trashMenuArea.pressed ? Theme.errorSelected : (trashMenuArea.containsMouse ? Theme.errorHover : "transparent");
-                            return trashMenuArea.pressed ? Theme.surfacePressed : (trashMenuArea.containsMouse ? Theme.surfaceHover : "transparent");
-                        }
-                        Behavior on color { ColorAnimation { duration: 100 } }
-
-                        Row {
-                            anchors.left: parent.left
-                            anchors.leftMargin: Theme.spacingM
-                            anchors.right: parent.right
-                            anchors.rightMargin: Theme.spacingM
-                            anchors.verticalCenter: parent.verticalCenter
-                            spacing: Theme.spacingM
-
-                            DankIcon {
-                                name: modelData.icon || ""
-                                size: 16
-                                color: modelData.dangerous ? Theme.error : (trashMenuArea.containsMouse ? Theme.onSurface : Theme.onSurfaceVariant)
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-
-                            StyledText {
-                                text: modelData.text || ""
-                                width: parent.width - 16 - Theme.spacingM
-                                font.pixelSize: Theme.fontSizeSmall
-                                font.weight: Theme.fontWeight
-                                color: modelData.dangerous ? Theme.error : Theme.onSurface
-                                anchors.verticalCenter: parent.verticalCenter
-                                elide: Text.ElideRight
-                            }
-                        }
-
-                        MouseArea {
-                            id: trashMenuArea
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: modelData.action()
-                        }
+        menuItems: {
+            void root._i18nToken;
+            return [
+                {
+                    type: "item",
+                    text: i18n("Restore"),
+                    icon: "restore_from_trash",
+                    action: function() {
+                        root.restoreFromTrash(trashActionPopup.currentPath);
+                    }
+                },
+                {
+                    type: "item",
+                    text: i18n("Delete Permanently"),
+                    icon: "delete_forever",
+                    isDestructive: true,
+                    action: function() {
+                        root.deleteFromTrashPermanently(trashActionPopup.currentPath);
                     }
                 }
-            }
+            ];
         }
     }
 

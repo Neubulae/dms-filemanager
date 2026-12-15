@@ -34,10 +34,13 @@ PluginSettings {
         SectionTitle { 
             text: i18n("Appearance")
             icon: "palette" 
-            showReset: backgroundOpacity.isDirty || borderOpacity.isDirty || folderDropdownOpacity.isDirty || popupColor.isDirty || sidebarColor.isDirty || cellSize.isDirty || viewMode.isDirty || headerPosition.isDirty || showHeader.isDirty || showSidebar.isDirty || useSystemIconTheme.isDirty || showHidden.isDirty || emptyColor.isDirty || folderColor.isDirty
+            showReset: followSystemBackgroundOpacity.isDirty || backgroundOpacity.isDirty || followSystemBorderOpacity.isDirty || borderOpacity.isDirty || followSystemSidebarOpacity.isDirty || folderDropdownOpacity.isDirty || popupColor.isDirty || sidebarColor.isDirty || cellSize.isDirty || viewMode.isDirty || headerPosition.isDirty || showHeader.isDirty || showSidebar.isDirty || useSystemIconTheme.isDirty || showHidden.isDirty || emptyColor.isDirty || folderColor.isDirty
             onResetClicked: {
+                followSystemBackgroundOpacity.resetToDefault();
                 backgroundOpacity.resetToDefault();
+                followSystemBorderOpacity.resetToDefault();
                 borderOpacity.resetToDefault();
+                followSystemSidebarOpacity.resetToDefault();
                 folderDropdownOpacity.resetToDefault();
                 popupColor.resetToDefault();
                 sidebarColor.resetToDefault();
@@ -53,8 +56,17 @@ PluginSettings {
             }
         }
 
+        ToggleSettingPlus {
+            id: followSystemBackgroundOpacity
+            settingKey: "followSystemBackgroundOpacity"
+            label: i18n("Follow System Background Opacity")
+            description: i18n("Match DMS system surface opacity instead of using a custom value.")
+            defaultValue: false
+        }
+
         SliderSettingPlus {
             id: backgroundOpacity
+            enabled: !followSystemBackgroundOpacity.value
             settingKey: "backgroundOpacity"
             label: i18n("Background Opacity")
             defaultValue: 0
@@ -67,8 +79,17 @@ PluginSettings {
 
         Separator {}
 
+        ToggleSettingPlus {
+            id: followSystemBorderOpacity
+            settingKey: "followSystemBorderOpacity"
+            label: i18n("Follow System Border Opacity")
+            description: i18n("Match DMS system border style and opacity instead of using a custom value.")
+            defaultValue: false
+        }
+
         SliderSettingPlus {
             id: borderOpacity
+            enabled: !followSystemBorderOpacity.value
             settingKey: "borderOpacity"
             label: i18n("Border Opacity")
             defaultValue: 100
@@ -81,8 +102,17 @@ PluginSettings {
 
         Separator {}
 
+        ToggleSettingPlus {
+            id: followSystemSidebarOpacity
+            settingKey: "followSystemSidebarOpacity"
+            label: i18n("Follow System SideBar Opacity")
+            description: i18n("Match DMS system popup opacity instead of using a custom value.")
+            defaultValue: false
+        }
+
         SliderSettingPlus {
             id: folderDropdownOpacity
+            enabled: !followSystemSidebarOpacity.value
             settingKey: "folderDropdownOpacity"
             label: i18n("SideBar Opacity")
             defaultValue: 95

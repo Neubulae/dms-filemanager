@@ -102,29 +102,11 @@ Item {
     }
 
     // ── Drag out to other windows (desktop / file managers / apps) ────────────
-    // Drag.Automatic starts a platform (Wayland) drag carrying the
-    // text/uri-list payload produced by dmsFileManager.dragMimeData(). The
-    // drag target is a hidden 1x1 proxy, so the delegate itself never moves
-    // inside its view while the pointer drags the file elsewhere.
+    // Starts a platform (Wayland) drag via DmsFileManager.startExternalDrag()
+    // once pointer movement exceeds the drag threshold.
     readonly property bool _dragEnabled: !!delegate.dmsFileManager
         && !delegate.filePath.startsWith("stack://")
         && delegate.dmsFileManager.currentFolderKey !== "trash"
-
-    Item {
-        id: dragProxy
-        width: 1
-        height: 1
-        visible: false
-        Drag.active: ma.drag.active && delegate._dragEnabled
-        Drag.dragType: Drag.Automatic
-        Drag.source: delegate
-        Drag.hotSpot: Qt.point(delegate.width / 2, delegate.height / 2)
-        Drag.supportedActions: Qt.CopyAction | Qt.MoveAction
-        Drag.mimeData: delegate._dragEnabled
-            ? delegate.dmsFileManager.dragMimeData(delegate.filePath)
-            : ({})
-        Drag.onActiveChanged: console.log("DRAGDBG active=" + Drag.active + " path=" + delegate.filePath)
-    }
 
 
     // ── Background & interaction ────────────────────────────────────────────────
@@ -332,16 +314,45 @@ Item {
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             acceptedButtons: Qt.LeftButton | Qt.MiddleButton
-            // Start an external drag once the pointer moves past a small
-            // threshold; Qt suppresses the click in that case, so selection
-            // and drag-out don't fight each other.
-            drag.target: delegate._dragEnabled ? dragProxy : null
-            drag.threshold: 12
-            drag.smoothed: false
-            onPressed: console.log("DRAGDBG pressed enabled=" + delegate._dragEnabled + " path=" + delegate.filePath)
-            onReleased: console.log("DRAGDBG released dragActive=" + ma.drag.active)
+            preventStealing: delegate._dragEnabled
+
+            property bool _leftPressed: false
+            property bool _dragStarted: false
+            property real _pressX: 0
+            property real _pressY: 0
+
+            onPressed: mouse => {
+                _leftPressed = (mouse.button === Qt.LeftButton);
+                _dragStarted = false;
+                _pressX = mouse.x;
+                _pressY = mouse.y;
+            }
+
+            onPositionChanged: mouse => {
+                if (!_leftPressed || _dragStarted || !delegate._dragEnabled || !delegate.dmsFileManager)
+                    return;
+                const thresh = (Qt.styleHints && Qt.styleHints.startDragDistance) ? Math.max(10, Qt.styleHints.startDragDistance) : 10;
+                if (Math.hypot(mouse.x - _pressX, mouse.y - _pressY) >= thresh) {
+                    _dragStarted = true;
+                    delegate.dmsFileManager.stopRenameArmTimer();
+                    delegate.dmsFileManager.startExternalDrag(delegate.filePath, delegate.fileName, delegate.fileIsDir);
+                }
+            }
+
+            onReleased: {
+                _leftPressed = false;
+            }
+
+            onCanceled: {
+                _leftPressed = false;
+                _dragStarted = false;
+            }
 
             onClicked: mouse => {
+                if (_dragStarted) {
+                    _dragStarted = false;
+                    return;
+                }
                 var fv = delegate.dmsFileManager; if (!fv) return;
                 // Dismiss rename when clicking any other file
                 if (fv.renamingFilePath !== "" && fv.renamingFilePath !== delegate.filePath)

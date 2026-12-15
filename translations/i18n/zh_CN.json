@@ -202,5 +202,12 @@
   "System Icons": "系统图标",
   "Use System Icon Theme": "使用系统图标主题",
   "Use icons from the system icon theme for files, folders, and sidebar entries.": "为文件、文件夹和侧边栏入口使用系统图标主题的图标。",
-  "Quick Access": "快速访问"
+  "Quick Access": "快速访问",
+  "items": "项",
+  "Follow System Background Opacity": "背景不透明度跟随系统",
+  "Match DMS system surface opacity instead of using a custom value.": "跟随 DMS 系统表面不透明度，而非使用自定义值。",
+  "Follow System Border Opacity": "边框不透明度跟随系统",
+  "Match DMS system border style and opacity instead of using a custom value.": "跟随 DMS 系统边框样式与不透明度，而非使用自定义值。",
+  "Follow System SideBar Opacity": "侧边栏不透明度跟随系统",
+  "Match DMS system popup opacity instead of using a custom value.": "跟随 DMS 系统弹出层不透明度，而非使用自定义值。"
 }
