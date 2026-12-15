@@ -66,6 +66,21 @@ Item {
         Behavior on scale { NumberAnimation { duration: 150 } }
     }
 
+    function _isScalableUrl(u) {
+        const s = String(u || "");
+        if (!s) return false;
+        if (s.startsWith("image:") || s.startsWith("data:")) return true;
+        const clean = s.replace(/[?#].*$/, "").toLowerCase();
+        return clean.endsWith(".svg") || clean.endsWith(".svgz");
+    }
+
+    function _iconSourceSize(u, w, h, step, minSize) {
+        const base = Math.min(w, h);
+        const dpr = Screen.devicePixelRatio || 1;
+        const scaled = root._isScalableUrl(u) ? base : base * dpr;
+        return Math.max(minSize, Math.ceil(scaled / step) * step);
+    }
+
     Image {
         id: themeImg
         anchors.centerIn: parent
@@ -77,15 +92,7 @@ Item {
         cache: true
         smooth: true
         mipmap: true
-        readonly property bool _isScalable: {
-            const s = String(source);
-            if (!s) return false;
-            if (s.startsWith("image:") || s.startsWith("data:")) return true;
-            const clean = s.replace(/[?#].*$/, "").toLowerCase();
-            return clean.endsWith(".svg") || clean.endsWith(".svgz");
-        }
-        readonly property real _dpr: Screen.devicePixelRatio || 1
-        readonly property int _reqSize: Math.max(16, Math.ceil((_isScalable ? Math.min(width, height) : Math.min(width, height) * _dpr) / 4) * 4)
+        readonly property int _reqSize: root._iconSourceSize(source, width, height, 4, 16)
         sourceSize.width: _reqSize
         sourceSize.height: _reqSize
         visible: root.themeReady
@@ -96,13 +103,16 @@ Item {
     Image {
         id: img
         anchors.centerIn: parent
-        width: parent.width - 4
-        height: parent.height - 4
+        width: Math.max(1, parent.width - root._iconPad)
+        height: Math.max(1, parent.height - root._iconPad)
         source: root._mediaSource
         fillMode: Image.PreserveAspectFit
         asynchronous: true
-        sourceSize.width: 64
-        sourceSize.height: 64
+        smooth: true
+        mipmap: true
+        readonly property int _reqSize: root._iconSourceSize(source, width, height, 16, 64)
+        sourceSize.width: _reqSize
+        sourceSize.height: _reqSize
         visible: root.showThumbnail
         opacity: status === Image.Ready ? 1.0 : 0.0
         scale: root.hover ? 1.08 : 1.0

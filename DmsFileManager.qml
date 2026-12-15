@@ -2630,27 +2630,38 @@ DesktopPluginComponent {
             case "odp": return ["application-vnd.oasis.opendocument.presentation", "x-office-presentation", "text-x-generic"];
             case "epub": return ["application-epub+zip", "x-office-document", "application-x-generic"];
             case "iso": return ["application-x-iso9660-image", "application-x-cd-image", "application-x-iso", "media-optical"];
-            case "img": case "dmg": return ["application-x-raw-disk-image", "application-x-apple-diskimage", "application-x-cd-image", "media-optical"];
+            case "img": return ["application-vnd.efi.img", "application-x-raw-disk-image", "application-x-cd-image", "media-optical"];
+            case "dmg": return ["application-x-apple-diskimage", "application-x-cd-image", "media-optical"];
             case "zip": return ["application-zip", "package-x-generic", "application-x-archive"];
             case "tar": case "gz": case "tgz": case "bz2": case "xz": case "zst": case "lz4":
                 return ["application-x-compressed-tar", "application-x-tar", "package-x-generic"];
             case "7z": return ["application-x-7z-compressed", "package-x-generic"];
             case "rar": return ["application-vnd.rar", "application-x-rar", "package-x-generic"];
-            case "deb": case "rpm": case "pkg": case "apk":
-                return ["application-x-deb", "application-x-rpm", "package-x-generic"];
+            case "deb": return ["application-vnd.debian.binary-package", "application-x-deb", "package-x-generic"];
+            case "rpm": return ["application-x-rpm", "package-x-generic"];
+            case "pkg": case "apk": return ["package-x-generic", "application-x-archive"];
             case "sh": case "bash": case "zsh": case "fish":
                 return ["application-x-shellscript", "text-x-script", "text-x-generic"];
             case "py": return ["text-x-python", "text-x-script", "text-x-generic"];
-            case "js": case "mjs": case "cjs": case "ts": case "tsx": case "jsx":
+            case "js": case "mjs": case "cjs": case "jsx":
                 return ["application-javascript", "text-x-javascript", "text-x-script", "text-x-generic"];
-            case "rs": case "go": case "c": case "h": case "hpp": case "cpp": case "cc": case "cxx":
-            case "java": case "kt": case "swift": case "rb": case "php": case "lua": case "pl":
+            case "ts": case "tsx":
+                return ["text-x-typescript", "application-javascript", "text-x-script", "text-x-generic"];
+            case "rs": return ["text-rust", "text-x-rust", "text-x-script", "text-x-generic"];
+            case "go": return ["text-x-go", "text-x-script", "text-x-generic"];
+            case "c": return ["text-x-csrc", "text-x-c", "text-x-script", "text-x-generic"];
+            case "h": case "hpp": return ["text-x-chdr", "text-x-c++hdr", "text-x-script", "text-x-generic"];
+            case "cpp": case "cc": case "cxx": return ["text-x-c++src", "text-x-c++", "text-x-script", "text-x-generic"];
+            case "java": return ["text-x-java", "text-x-script", "text-x-generic"];
+            case "kt": case "swift": case "rb": case "php": case "lua": case "pl":
             case "nix": case "qml": case "vue": case "svelte":
                 return ["text-x-script", "text-x-generic"];
             case "html": case "htm": return ["text-html", "text-x-generic"];
             case "css": case "scss": case "less": return ["text-css", "text-x-script", "text-x-generic"];
-            case "json": case "xml": case "yaml": case "yml": case "toml": case "ini": case "conf": case "cfg":
-                return ["application-json", "text-xml", "text-x-generic"];
+            case "json": return ["application-json", "text-x-script", "text-x-generic"];
+            case "xml": return ["application-xml", "text-xml", "text-html", "text-x-generic"];
+            case "yaml": case "yml": case "toml": case "ini": case "conf": case "cfg":
+                return ["text-x-generic", "application-x-generic"];
             case "sql": return ["application-sql", "text-x-script", "text-x-generic"];
             case "md": case "markdown": return ["text-markdown", "text-x-generic"];
             case "txt": case "log": return ["text-plain", "text-x-generic"];
@@ -5325,7 +5336,7 @@ DesktopPluginComponent {
                                     mipmap: true
                                     sourceSize.width: 24
                                     sourceSize.height: 24
-                                    visible: source !== "" && status === Image.Ready
+                                    visible: String(source) !== "" && status === Image.Ready
                                 }
 
                                 DankIcon {
@@ -5841,7 +5852,7 @@ DesktopPluginComponent {
                             mipmap: true
                             sourceSize.width: 24
                             sourceSize.height: 24
-                            visible: source !== "" && status === Image.Ready
+                            visible: String(source) !== "" && status === Image.Ready
                         }
 
                         DankIcon {
